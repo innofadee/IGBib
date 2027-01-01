@@ -270,8 +270,27 @@ export default function App() {
     return false;
   };
 
+  const handleVerseChange = (val: string) => {
+    const isLikelyPaste = val.length - config.verseText.length > 10;
+    const hasClosingRef = /[）)\]】]\s*$/.test(val) && /\d+\s*[:：]\s*\d+/.test(val);
+    if (isLikelyPaste || hasClosingRef) {
+      const parsed = parsePastedVerse(val);
+      if (parsed.reference) {
+        setConfig((prev) => ({
+          ...prev,
+          verseText: parsed.verseText,
+          reference: parsed.reference!,
+        }));
+        setNotice({ text: `已自動拆分經文與出處：${parsed.reference}` });
+        return;
+      }
+    }
+    updateConfig('verseText', val);
+  };
+
   const handleVersePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = e.clipboardData.getData('text');
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    if (!pasted) return;
     const parsed = parsePastedVerse(pasted);
     if (parsed.reference) {
       e.preventDefault();
@@ -773,7 +792,7 @@ export default function App() {
                   <textarea
                     id="verse-input"
                     value={config.verseText}
-                    onChange={(e) => updateConfig('verseText', e.target.value)}
+                    onChange={(e) => handleVerseChange(e.target.value)}
                     onPaste={handleVersePaste}
                     placeholder="直接貼上整段（含括號出處會自動拆開）…"
                   />
@@ -805,6 +824,43 @@ export default function App() {
                     value={config.reference}
                     onChange={(e) => updateConfig('reference', e.target.value)}
                     placeholder="例如：耶利米哀歌 3:23-24"
+                  />
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">文字大小</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ height: 26, width: 28, padding: 0 }}
+                        onClick={() => updateConfig('fontSize', Math.max(28, config.fontSize - 2))}
+                        aria-label="縮小文字"
+                      >
+                        −
+                      </button>
+                      <span className="value-badge" style={{ minWidth: 42, textAlign: 'center' }}>
+                        {config.fontSize} px
+                      </span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ height: 26, width: 28, padding: 0 }}
+                        onClick={() => updateConfig('fontSize', Math.min(96, config.fontSize + 2))}
+                        aria-label="放大文字"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="28"
+                    max="96"
+                    step="2"
+                    value={config.fontSize}
+                    onChange={(e) => updateConfig('fontSize', Number(e.target.value))}
                   />
                 </div>
 
@@ -1390,8 +1446,8 @@ export default function App() {
                   </div>
                   <input
                     type="range"
-                    min="40"
-                    max="88"
+                    min="28"
+                    max="96"
                     step="2"
                     value={config.fontSize}
                     onChange={(e) => updateConfig('fontSize', Number(e.target.value))}
