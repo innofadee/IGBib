@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: '/IGBib/',
   plugins: [
     react(),
     VitePWA({
@@ -16,7 +17,8 @@ export default defineConfig({
         background_color: '#111318',
         display: 'standalone',
         orientation: 'portrait',
-        start_url: '/',
+        start_url: '/IGBib/',
+        scope: '/IGBib/',
         icons: [
           {
             src: 'icon.svg',
