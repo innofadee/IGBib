@@ -119,8 +119,10 @@ async function supportsWebCodecsH264(): Promise<string | null> {
 
 async function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<void> {
   const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
-  const target = timeSec % duration;
-  if (Math.abs(video.currentTime - target) < 0.02) return;
+  // Use epsilon slightly inside duration so modulo doesn't jump past the last decodable frame
+  const safeDuration = Math.max(0.1, duration - 0.02);
+  const target = timeSec % safeDuration;
+  if (Math.abs(video.currentTime - target) < 0.015) return;
   await new Promise<void>((resolve) => {
     let done = false;
     const finish = () => {
@@ -130,7 +132,8 @@ async function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<vo
       resolve();
     };
     video.addEventListener('seeked', finish, { once: true });
-    window.setTimeout(finish, 300);
+    // Give Android decoders enough time to decode the target keyframe/frame
+    window.setTimeout(finish, 800);
     video.currentTime = target;
   });
 }

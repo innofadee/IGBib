@@ -28,7 +28,7 @@ export type TextAlign = 'center' | 'left';
 
 export type TextAnimation = 'fade-up' | 'fade' | 'none';
 
-export type DurationSeconds = 6 | 8 | 10 | 15;
+export type DurationSeconds = number;
 
 export interface ColorPalette {
   id: string;

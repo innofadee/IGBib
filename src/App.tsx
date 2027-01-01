@@ -135,6 +135,9 @@ export default function App() {
   const [giphyLoading, setGiphyLoading] = useState(false);
   const [giphyError, setGiphyError] = useState<string | null>(null);
 
+  // Track loaded background/sticker video duration so export can match full GIF/video length
+  const [mediaDuration, setMediaDuration] = useState<number | null>(null);
+
   // Export state
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -211,6 +214,7 @@ export default function App() {
     } else {
       video.pause();
       video.removeAttribute('src');
+      setMediaDuration(null);
     }
   }, [config.backgroundId, config.pexelsVideo, config.giphyVideo, config.giphyDisplayMode, isPlaying]);
 
@@ -582,6 +586,10 @@ export default function App() {
           }
         }}
         onLoadedData={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setMediaDuration(d);
+          }
           if (isPlayingRef.current) {
             e.currentTarget.play().catch(() => {});
           }
@@ -1490,7 +1498,10 @@ export default function App() {
             {activeTab === 'motion' && (
               <>
                 <div className="field">
-                  <span className="label">影片長度（IG Story 建議 6–10 秒）</span>
+                  <div className="field-row">
+                    <span className="label">影片長度（IG Story 上限 60 秒）</span>
+                    <span className="value-badge">{config.duration} 秒</span>
+                  </div>
                   <div className="chip-grid cols-4">
                     {([6, 8, 10, 15] as DurationSeconds[]).map((sec) => (
                       <button
@@ -1507,6 +1518,37 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  <input
+                    type="range"
+                    min="2"
+                    max="30"
+                    step="0.5"
+                    value={Math.min(30, config.duration)}
+                    onChange={(e) => {
+                      updateConfig('duration', Number(e.target.value));
+                      timeRef.current = 0;
+                      setCurrentTime(0);
+                    }}
+                  />
+                  {mediaDuration !== null && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 36, fontSize: 12 }}
+                      onClick={() => {
+                        const matched = Math.max(
+                          2,
+                          Math.min(60, Math.round(mediaDuration * 2) / 2)
+                        );
+                        updateConfig('duration', matched);
+                        timeRef.current = 0;
+                        setCurrentTime(0);
+                        setNotice({ text: `已將輸出長度配合影片設為 ${matched} 秒` });
+                      }}
+                    >
+                      配合目前 GIF／影片長度（{mediaDuration.toFixed(1)} 秒）
+                    </button>
+                  )}
                 </div>
 
                 <div className="field">
