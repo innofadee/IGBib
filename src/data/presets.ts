@@ -158,13 +158,13 @@ export function getPaletteById(id: string): ColorPalette {
 }
 
 export const DEFAULT_STORY_CONFIG: StoryConfig = {
-  verseText: '每早晨，這都是新的；\n你的信實極其廣大！\n我心裏說：「耶和華是我的福分，\n因此，我要仰望他。」',
-  reference: '耶利米哀歌 3:23-24',
+  verseText: '',
+  reference: '',
   showQuoteMark: true,
   showDate: true,
   dateText: formatTodayDate(),
   footerLabel: '',
-  sticker: '☀️',
+  sticker: '',
   stickerMotion: 'float',
 
   backgroundId: 'bubbles',

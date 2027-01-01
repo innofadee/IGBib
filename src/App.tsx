@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
   Download,
   ExternalLink,
   Eye,
@@ -25,6 +26,7 @@ import {
   GIPHY_QUICK_QUERIES,
   PEXELS_QUICK_QUERIES,
   STICKER_OPTIONS,
+  formatTodayDate,
   getPaletteById,
 } from './data/presets';
 import { exportStoryPng, exportStoryVideo } from './engine/exportStory';
@@ -53,17 +55,49 @@ import { parsePastedVerse } from './utils/parseVerse';
 
 type TabId = 'verse' | 'bg' | 'style' | 'motion';
 
-const CONFIG_STORAGE_KEY = 'igbib_story_config_v2';
+const CONFIG_STORAGE_KEY = 'igbib_story_config_v3';
 const HISTORY_STORAGE_KEY = 'igbib_verse_history_v1';
+
+function CollapsibleSection({
+  title,
+  summary,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className={`section-card ${open ? 'open' : ''}`}>
+      <button
+        type="button"
+        className="section-header"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+      >
+        <span>{title}</span>
+        <span className="section-header-meta">
+          {summary && <span>{summary}</span>}
+          <ChevronDown size={15} className="section-chevron" />
+        </span>
+      </button>
+      {open && <div className="section-body">{children}</div>}
+    </div>
+  );
+}
 
 function loadInitialConfig(): StoryConfig {
   try {
     const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
-    if (!raw) return DEFAULT_STORY_CONFIG;
+    if (!raw) return { ...DEFAULT_STORY_CONFIG, dateText: formatTodayDate() };
     const parsed = JSON.parse(raw) as Partial<StoryConfig>;
-    return { ...DEFAULT_STORY_CONFIG, ...parsed };
+    // Always follow today's date when opening the app
+    return { ...DEFAULT_STORY_CONFIG, ...parsed, dateText: formatTodayDate() };
   } catch {
-    return DEFAULT_STORY_CONFIG;
+    return { ...DEFAULT_STORY_CONFIG, dateText: formatTodayDate() };
   }
 }
 
@@ -129,6 +163,19 @@ export default function App() {
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  // Keep date stamp synced to today when returning to the app/tab (e.g. next day on Android)
+  useEffect(() => {
+    const syncDate = () => {
+      const today = formatTodayDate();
+      setConfig((prev) => (prev.dateText === today ? prev : { ...prev, dateText: today }));
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncDate();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
 
   useEffect(() => {
     try {
@@ -737,8 +784,11 @@ export default function App() {
                   />
                 </div>
 
-                <div className="field">
-                  <span className="label">動態貼紙（輕鬆／可愛／情緒）</span>
+                <CollapsibleSection
+                  title="動態貼紙（Emoji）"
+                  summary={config.sticker || '無'}
+                  defaultOpen={false}
+                >
                   <div className="sticker-grid">
                     {STICKER_OPTIONS.map((em) => (
                       <button
@@ -774,53 +824,59 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                </div>
+                </CollapsibleSection>
 
-                <div className="two-col">
-                  <div className="field">
-                    <label className="label" htmlFor="date-input">
-                      日期標記
-                    </label>
-                    <input
-                      id="date-input"
-                      type="text"
-                      value={config.dateText}
-                      onChange={(e) => updateConfig('dateText', e.target.value)}
-                      placeholder="2027.01.01"
-                    />
+                <CollapsibleSection
+                  title="日期與顯示選項"
+                  summary={config.dateText}
+                  defaultOpen={false}
+                >
+                  <div className="two-col">
+                    <div className="field">
+                      <label className="label" htmlFor="date-input">
+                        日期標記（自動跟隨今日）
+                      </label>
+                      <input
+                        id="date-input"
+                        type="text"
+                        value={config.dateText}
+                        onChange={(e) => updateConfig('dateText', e.target.value)}
+                        placeholder={formatTodayDate()}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="label" htmlFor="footer-input">
+                        底部小字（選填）
+                      </label>
+                      <input
+                        id="footer-input"
+                        type="text"
+                        value={config.footerLabel}
+                        onChange={(e) => updateConfig('footerLabel', e.target.value)}
+                        placeholder="留空不顯示"
+                      />
+                    </div>
                   </div>
-                  <div className="field">
-                    <label className="label" htmlFor="footer-input">
-                      底部小字（選填）
-                    </label>
-                    <input
-                      id="footer-input"
-                      type="text"
-                      value={config.footerLabel}
-                      onChange={(e) => updateConfig('footerLabel', e.target.value)}
-                      placeholder="留空不顯示"
-                    />
-                  </div>
-                </div>
 
-                <div className="toggle-list">
-                  <label className="toggle-row">
-                    <span>顯示引號裝飾（“）</span>
-                    <input
-                      type="checkbox"
-                      checked={config.showQuoteMark}
-                      onChange={(e) => updateConfig('showQuoteMark', e.target.checked)}
-                    />
-                  </label>
-                  <label className="toggle-row">
-                    <span>顯示頂部日期</span>
-                    <input
-                      type="checkbox"
-                      checked={config.showDate}
-                      onChange={(e) => updateConfig('showDate', e.target.checked)}
-                    />
-                  </label>
-                </div>
+                  <div className="toggle-list">
+                    <label className="toggle-row">
+                      <span>顯示引號裝飾（“）</span>
+                      <input
+                        type="checkbox"
+                        checked={config.showQuoteMark}
+                        onChange={(e) => updateConfig('showQuoteMark', e.target.checked)}
+                      />
+                    </label>
+                    <label className="toggle-row">
+                      <span>顯示頂部日期</span>
+                      <input
+                        type="checkbox"
+                        checked={config.showDate}
+                        onChange={(e) => updateConfig('showDate', e.target.checked)}
+                      />
+                    </label>
+                  </div>
+                </CollapsibleSection>
 
                 <button type="button" className="btn" onClick={handleSaveToHistory}>
                   <Save size={15} />
@@ -832,8 +888,14 @@ export default function App() {
             {/* Tab 2: Background */}
             {activeTab === 'bg' && (
               <>
-                <div className="field">
-                  <span className="label">內建動態背景（免設定、離線可用）</span>
+                <CollapsibleSection
+                  title="內建動態背景"
+                  summary={
+                    BACKGROUND_OPTIONS.find((b) => b.id === config.backgroundId)?.name ??
+                    (config.backgroundId === 'pexels' ? 'Pexels' : 'GIPHY')
+                  }
+                  defaultOpen={true}
+                >
                   <div className="chip-grid cols-3">
                     {BACKGROUND_OPTIONS.map((bg) => (
                       <button
@@ -846,10 +908,31 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                </div>
+                  <div className="field">
+                    <div className="field-row">
+                      <span className="label">動態速度</span>
+                      <span className="value-badge">{config.motionSpeed.toFixed(1)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.3"
+                      max="2.0"
+                      step="0.1"
+                      value={config.motionSpeed}
+                      onChange={(e) => updateConfig('motionSpeed', Number(e.target.value))}
+                    />
+                  </div>
+                </CollapsibleSection>
 
-                <div className="field">
-                  <span className="label">配色主題</span>
+                <CollapsibleSection
+                  title="配色主題與自訂顏色"
+                  summary={
+                    config.useCustomColors
+                      ? '自訂'
+                      : getPaletteById(config.paletteId).name
+                  }
+                  defaultOpen={false}
+                >
                   <div className="palette-grid">
                     {COLOR_PALETTES.map((p) => (
                       <button
@@ -870,95 +953,83 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                </div>
-
-                <div className="field">
-                  <div className="field-row">
-                    <span className="label">自訂顏色</span>
-                    <label
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--muted)',
-                        display: 'flex',
-                        gap: 6,
-                        alignItems: 'center',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={config.useCustomColors}
-                        onChange={(e) => updateConfig('useCustomColors', e.target.checked)}
-                      />
-                      啟用自訂
-                    </label>
+                  <div className="field">
+                    <div className="field-row">
+                      <span className="label">自訂顏色</span>
+                      <label
+                        style={{
+                          fontSize: 12,
+                          color: 'var(--muted)',
+                          display: 'flex',
+                          gap: 6,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={config.useCustomColors}
+                          onChange={(e) => updateConfig('useCustomColors', e.target.checked)}
+                        />
+                        啟用自訂
+                      </label>
+                    </div>
+                    <div className="color-row">
+                      <label className="color-item">
+                        <input
+                          type="color"
+                          value={config.customBg1}
+                          onChange={(e) => {
+                            updateConfig('useCustomColors', true);
+                            updateConfig('customBg1', e.target.value);
+                          }}
+                        />
+                        <span>主底色</span>
+                      </label>
+                      <label className="color-item">
+                        <input
+                          type="color"
+                          value={config.customBg2}
+                          onChange={(e) => {
+                            updateConfig('useCustomColors', true);
+                            updateConfig('customBg2', e.target.value);
+                          }}
+                        />
+                        <span>副底色</span>
+                      </label>
+                      <label className="color-item">
+                        <input
+                          type="color"
+                          value={config.customAccent}
+                          onChange={(e) => {
+                            updateConfig('useCustomColors', true);
+                            updateConfig('customAccent', e.target.value);
+                          }}
+                        />
+                        <span>點綴光</span>
+                      </label>
+                      <label className="color-item">
+                        <input
+                          type="color"
+                          value={config.customText}
+                          onChange={(e) => {
+                            updateConfig('useCustomColors', true);
+                            updateConfig('customText', e.target.value);
+                          }}
+                        />
+                        <span>文字</span>
+                      </label>
+                    </div>
                   </div>
-                  <div className="color-row">
-                    <label className="color-item">
-                      <input
-                        type="color"
-                        value={config.customBg1}
-                        onChange={(e) => {
-                          updateConfig('useCustomColors', true);
-                          updateConfig('customBg1', e.target.value);
-                        }}
-                      />
-                      <span>主底色</span>
-                    </label>
-                    <label className="color-item">
-                      <input
-                        type="color"
-                        value={config.customBg2}
-                        onChange={(e) => {
-                          updateConfig('useCustomColors', true);
-                          updateConfig('customBg2', e.target.value);
-                        }}
-                      />
-                      <span>副底色</span>
-                    </label>
-                    <label className="color-item">
-                      <input
-                        type="color"
-                        value={config.customAccent}
-                        onChange={(e) => {
-                          updateConfig('useCustomColors', true);
-                          updateConfig('customAccent', e.target.value);
-                        }}
-                      />
-                      <span>點綴光</span>
-                    </label>
-                    <label className="color-item">
-                      <input
-                        type="color"
-                        value={config.customText}
-                        onChange={(e) => {
-                          updateConfig('useCustomColors', true);
-                          updateConfig('customText', e.target.value);
-                        }}
-                      />
-                      <span>文字</span>
-                    </label>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <div className="field-row">
-                    <span className="label">背景動態速度</span>
-                    <span className="value-badge">{config.motionSpeed.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.3"
-                    max="2.0"
-                    step="0.1"
-                    value={config.motionSpeed}
-                    onChange={(e) => updateConfig('motionSpeed', Number(e.target.value))}
-                  />
-                </div>
+                </CollapsibleSection>
 
                 {/* Optional GIPHY GIF Search */}
-                <div className="pexels-box">
+                <CollapsibleSection
+                  title="GIPHY 動態 GIF（選填）"
+                  summary={config.giphyVideo ? '已套用' : undefined}
+                  defaultOpen={false}
+                >
                   <div className="field-row">
-                    <span className="label">GIPHY 動態 GIF（選填）</span>
+                    <span className="small-hint">可設為貼紙或滿版背景</span>
                     <a
                       className="rcuv-link"
                       href="https://developers.giphy.com/"
@@ -1108,12 +1179,16 @@ export default function App() {
                   <p className="small-hint">
                     Powered by GIPHY（會以 MP4 方式載入，可直接合成進匯出的 Story 影片）。
                   </p>
-                </div>
+                </CollapsibleSection>
 
                 {/* Optional Pexels Video Search */}
-                <div className="pexels-box">
+                <CollapsibleSection
+                  title="Pexels 免費直式影片（選填）"
+                  summary={config.backgroundId === 'pexels' ? '已套用' : undefined}
+                  defaultOpen={false}
+                >
                   <div className="field-row">
-                    <span className="label">Pexels 免費直式影片（選填）</span>
+                    <span className="small-hint">真實風景／光影直式短片</span>
                     <a
                       className="rcuv-link"
                       href="https://www.pexels.com/api/"
@@ -1188,7 +1263,7 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                </div>
+                </CollapsibleSection>
               </>
             )}
 

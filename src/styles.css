@@ -694,6 +694,57 @@ input[type='range'] {
   margin: 0;
 }
 
+/* Collapsible Accordion Sections */
+.section-card {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.section-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.section-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.section-chevron {
+  transition: transform 0.18s ease;
+  color: var(--muted);
+}
+
+.section-card.open .section-chevron {
+  transform: rotate(180deg);
+}
+
+.section-body {
+  padding: 2px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
 /* Mobile-first App Shell: live preview stays pinned above scrollable editor + sticky bottom tabs */
 @media (max-width: 860px) {
   .app-shell {
