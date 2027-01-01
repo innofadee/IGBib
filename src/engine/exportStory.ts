@@ -19,10 +19,44 @@ export function triggerDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+export function canShareFiles(file: File): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [file] })
+  );
+}
+
+export async function shareBlobFile(
+  blob: Blob,
+  filename: string,
+  title: string
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+  if (canShareFiles(file)) {
+    try {
+      await navigator.share({
+        files: [file],
+        title,
+      });
+      return 'shared';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall back to download if native share fails for any other reason
+    }
+  }
+  triggerDownload(blob, filename);
+  return 'downloaded';
+}
+
 export async function exportStoryPng(
   config: StoryConfig,
-  videoEl?: HTMLVideoElement | null
-): Promise<{ filename: string; blob: Blob }> {
+  videoEl?: HTMLVideoElement | null,
+  options?: { share?: boolean }
+): Promise<{ filename: string; blob: Blob; outcome: 'shared' | 'downloaded' | 'cancelled' }> {
   const canvas = document.createElement('canvas');
   canvas.width = STORY_WIDTH;
   canvas.height = STORY_HEIGHT;
@@ -48,8 +82,12 @@ export async function exportStoryPng(
   });
 
   const filename = buildFileName(config, 'png');
+  if (options?.share) {
+    const outcome = await shareBlobFile(blob, filename, config.reference || 'IGBib Story');
+    return { filename, blob, outcome };
+  }
   triggerDownload(blob, filename);
-  return { filename, blob };
+  return { filename, blob, outcome: 'downloaded' };
 }
 
 async function supportsWebCodecsH264(): Promise<string | null> {
@@ -101,12 +139,14 @@ export interface ExportVideoResult {
   filename: string;
   ext: 'mp4' | 'webm';
   method: 'webcodecs' | 'mediarecorder';
+  outcome: 'shared' | 'downloaded' | 'cancelled';
 }
 
 export async function exportStoryVideo(
   config: StoryConfig,
   videoEl: HTMLVideoElement | null,
-  onProgress: (ratio: number, status: string) => void
+  onProgress: (ratio: number, status: string) => void,
+  options?: { share?: boolean }
 ): Promise<ExportVideoResult> {
   if (typeof document.fonts?.ready !== 'undefined') {
     await document.fonts.ready;
@@ -194,8 +234,12 @@ export async function exportStoryVideo(
 
       const blob = new Blob([target.buffer], { type: 'video/mp4' });
       const filename = buildFileName(config, 'mp4');
+      if (options?.share) {
+        const outcome = await shareBlobFile(blob, filename, config.reference || 'IGBib Story');
+        return { filename, ext: 'mp4', method: 'webcodecs', outcome };
+      }
       triggerDownload(blob, filename);
-      return { filename, ext: 'mp4', method: 'webcodecs' };
+      return { filename, ext: 'mp4', method: 'webcodecs', outcome: 'downloaded' };
     } finally {
       if (useVideo && wasPlaying) {
         videoEl.play().catch(() => {});
@@ -271,6 +315,10 @@ export async function exportStoryVideo(
   stream.getTracks().forEach((track) => track.stop());
 
   const filename = buildFileName(config, ext);
+  if (options?.share) {
+    const outcome = await shareBlobFile(blob, filename, config.reference || 'IGBib Story');
+    return { filename, ext, method: 'mediarecorder', outcome };
+  }
   triggerDownload(blob, filename);
-  return { filename, ext, method: 'mediarecorder' };
+  return { filename, ext, method: 'mediarecorder', outcome: 'downloaded' };
 }

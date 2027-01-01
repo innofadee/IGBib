@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   Shuffle,
   Sparkles,
   Trash2,
@@ -479,15 +480,23 @@ export default function App() {
     }
   };
 
-  const handleExportPng = async () => {
+  const handleExportPng = async (share = false) => {
     setNotice(null);
     setIsExporting(true);
     setExportProgress(0.4);
-    setExportStatus('正在產生高解析度 PNG…');
+    setExportStatus(share ? '正在準備分享圖片…' : '正在產生高解析度 PNG…');
     try {
-      const result = await exportStoryPng(config, videoRef.current);
+      const result = await exportStoryPng(config, videoRef.current, { share });
       setExportProgress(1);
-      setNotice({ text: `已下載圖片：${result.filename}` });
+      if (result.outcome === 'shared') {
+        setNotice({ text: `已開啟分享：${result.filename}` });
+      } else if (result.outcome === 'downloaded') {
+        setNotice({
+          text: share
+            ? `此瀏覽器不支援直接分享檔案，已改為下載：${result.filename}`
+            : `已下載圖片：${result.filename}`,
+        });
+      }
     } catch (err) {
       setNotice({
         text: err instanceof Error ? err.message : 'PNG 匯出失敗',
@@ -500,11 +509,11 @@ export default function App() {
     }
   };
 
-  const handleExportVideo = async () => {
+  const handleExportVideo = async (share = false) => {
     setNotice(null);
     setIsExporting(true);
     setExportProgress(0.02);
-    setExportStatus('準備匯出影片…');
+    setExportStatus(share ? '正在產生要分享的 MP4…' : '準備匯出影片…');
     try {
       const result = await exportStoryVideo(
         config,
@@ -512,14 +521,20 @@ export default function App() {
         (ratio, status) => {
           setExportProgress(ratio);
           setExportStatus(status);
-        }
+        },
+        { share }
       );
-      setNotice({
-        text:
-          result.ext === 'mp4'
+      if (result.outcome === 'shared') {
+        setNotice({ text: `已開啟分享：${result.filename}` });
+      } else if (result.outcome === 'downloaded') {
+        setNotice({
+          text: share
+            ? `此瀏覽器不支援直接分享檔案，已改為下載：${result.filename}`
+            : result.ext === 'mp4'
             ? `已匯出 IG Story MP4：${result.filename}`
             : `已匯出 ${result.filename}（此瀏覽器不支援原生 MP4 編碼）`,
-      });
+        });
+      }
     } catch (err) {
       setNotice({
         text: err instanceof Error ? err.message : '影片匯出失敗',
@@ -595,12 +610,12 @@ export default function App() {
           <button
             type="button"
             className="icon-btn mobile-export-btn"
-            onClick={handleExportVideo}
+            onClick={() => handleExportVideo(true)}
             disabled={isExporting}
-            title="一鍵匯出 MP4"
+            title="分享 MP4 到 IG Story"
           >
-            <Download size={14} />
-            <span>MP4</span>
+            <Share2 size={14} />
+            <span>分享</span>
           </button>
         </div>
       </header>
@@ -644,11 +659,20 @@ export default function App() {
               <button
                 type="button"
                 className="icon-btn round"
-                onClick={handleExportPng}
+                onClick={() => handleExportPng(false)}
                 disabled={isExporting}
                 title="匯出 PNG"
               >
                 <ImageIcon size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn round"
+                onClick={() => handleExportVideo(false)}
+                disabled={isExporting}
+                title="下載 MP4"
+              >
+                <Download size={15} />
               </button>
               <span className="time-pill vertical">{currentTime.toFixed(1)}s</span>
             </div>
@@ -683,7 +707,7 @@ export default function App() {
             <button
               type="button"
               className="btn"
-              onClick={handleExportPng}
+              onClick={() => handleExportPng(false)}
               disabled={isExporting}
             >
               <ImageIcon size={16} />
@@ -692,7 +716,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={handleExportVideo}
+              onClick={() => handleExportVideo(false)}
               disabled={isExporting}
             >
               <Download size={16} />
@@ -1462,7 +1486,7 @@ export default function App() {
                     <button
                       type="button"
                       className="btn"
-                      onClick={handleExportPng}
+                      onClick={() => handleExportPng(false)}
                       disabled={isExporting}
                     >
                       <ImageIcon size={16} />
@@ -1471,11 +1495,31 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={handleExportVideo}
+                      onClick={() => handleExportVideo(false)}
                       disabled={isExporting}
                     >
                       <Download size={16} />
                       <span>匯出 MP4</span>
+                    </button>
+                  </div>
+                  <div className="export-bar" style={{ width: '100%', marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => handleExportPng(true)}
+                      disabled={isExporting}
+                    >
+                      <Share2 size={15} />
+                      <span>分享 PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => handleExportVideo(true)}
+                      disabled={isExporting}
+                    >
+                      <Share2 size={15} />
+                      <span>分享 MP4</span>
                     </button>
                   </div>
                 </div>
