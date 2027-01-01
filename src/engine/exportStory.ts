@@ -140,6 +140,7 @@ async function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<vo
 
 export interface ExportVideoResult {
   filename: string;
+  blob: Blob;
   ext: 'mp4' | 'webm';
   method: 'webcodecs' | 'mediarecorder';
   outcome: 'shared' | 'downloaded' | 'cancelled';
@@ -239,10 +240,10 @@ export async function exportStoryVideo(
       const filename = buildFileName(config, 'mp4');
       if (options?.share) {
         const outcome = await shareBlobFile(blob, filename, config.reference || 'IGBib Story');
-        return { filename, ext: 'mp4', method: 'webcodecs', outcome };
+        return { filename, blob, ext: 'mp4', method: 'webcodecs', outcome };
       }
       triggerDownload(blob, filename);
-      return { filename, ext: 'mp4', method: 'webcodecs', outcome: 'downloaded' };
+      return { filename, blob, ext: 'mp4', method: 'webcodecs', outcome: 'downloaded' };
     } finally {
       if (useVideo && wasPlaying) {
         videoEl.play().catch(() => {});
@@ -320,8 +321,8 @@ export async function exportStoryVideo(
   const filename = buildFileName(config, ext);
   if (options?.share) {
     const outcome = await shareBlobFile(blob, filename, config.reference || 'IGBib Story');
-    return { filename, ext, method: 'mediarecorder', outcome };
+    return { filename, blob, ext, method: 'mediarecorder', outcome };
   }
   triggerDownload(blob, filename);
-  return { filename, ext, method: 'mediarecorder', outcome: 'downloaded' };
+  return { filename, blob, ext, method: 'mediarecorder', outcome: 'downloaded' };
 }

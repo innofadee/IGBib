@@ -18,6 +18,7 @@ import {
   Shuffle,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   BACKGROUND_OPTIONS,
@@ -30,7 +31,12 @@ import {
   formatTodayDate,
   getPaletteById,
 } from './data/presets';
-import { exportStoryPng, exportStoryVideo } from './engine/exportStory';
+import {
+  exportStoryPng,
+  exportStoryVideo,
+  shareBlobFile,
+  triggerDownload,
+} from './engine/exportStory';
 import { renderStoryFrame } from './engine/renderStory';
 import {
   getSavedGiphyApiKey,
@@ -142,6 +148,11 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatus, setExportStatus] = useState('');
+  const [lastExport, setLastExport] = useState<{
+    blob: Blob;
+    filename: string;
+    ext: string;
+  } | null>(null);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -505,20 +516,16 @@ export default function App() {
 
   const handleExportPng = async (share = false) => {
     setNotice(null);
+    setLastExport(null);
     setIsExporting(true);
     setExportProgress(0.4);
     setExportStatus(share ? '正在準備分享圖片…' : '正在產生高解析度 PNG…');
     try {
       const result = await exportStoryPng(config, videoRef.current, { share });
       setExportProgress(1);
+      setLastExport({ blob: result.blob, filename: result.filename, ext: 'PNG' });
       if (result.outcome === 'shared') {
         setNotice({ text: `已開啟分享：${result.filename}` });
-      } else if (result.outcome === 'downloaded') {
-        setNotice({
-          text: share
-            ? `此瀏覽器不支援直接分享檔案，已改為下載：${result.filename}`
-            : `已下載圖片：${result.filename}`,
-        });
       }
     } catch (err) {
       setNotice({
@@ -534,6 +541,7 @@ export default function App() {
 
   const handleExportVideo = async (share = false) => {
     setNotice(null);
+    setLastExport(null);
     setIsExporting(true);
     setExportProgress(0.02);
     setExportStatus(share ? '正在產生要分享的 MP4…' : '準備匯出影片…');
@@ -545,18 +553,23 @@ export default function App() {
           setExportProgress(ratio);
           setExportStatus(status);
         },
-        { share }
+        // Always let user tap the post-export Share button on mobile so Android keeps fresh user activation
+        { share: false }
       );
-      if (result.outcome === 'shared') {
-        setNotice({ text: `已開啟分享：${result.filename}` });
-      } else if (result.outcome === 'downloaded') {
-        setNotice({
-          text: share
-            ? `此瀏覽器不支援直接分享檔案，已改為下載：${result.filename}`
-            : result.ext === 'mp4'
-            ? `已匯出 IG Story MP4：${result.filename}`
-            : `已匯出 ${result.filename}（此瀏覽器不支援原生 MP4 編碼）`,
-        });
+      setLastExport({
+        blob: result.blob,
+        filename: result.filename,
+        ext: result.ext.toUpperCase(),
+      });
+      if (share) {
+        const outcome = await shareBlobFile(
+          result.blob,
+          result.filename,
+          config.reference || 'IGBib Story'
+        );
+        if (outcome === 'shared') {
+          setNotice({ text: `已開啟分享：${result.filename}` });
+        }
       }
     } catch (err) {
       setNotice({
@@ -567,6 +580,18 @@ export default function App() {
       setIsExporting(false);
       setExportStatus('');
       setExportProgress(0);
+    }
+  };
+
+  const handleShareLastExport = async () => {
+    if (!lastExport) return;
+    const outcome = await shareBlobFile(
+      lastExport.blob,
+      lastExport.filename,
+      config.reference || 'IGBib Story'
+    );
+    if (outcome === 'downloaded') {
+      setNotice({ text: `此瀏覽器不支援直接分享檔案，已改為下載：${lastExport.filename}` });
     }
   };
 
@@ -766,7 +791,43 @@ export default function App() {
             </div>
           )}
 
-          {notice && (
+          {!isExporting && lastExport && (
+            <div className="export-done-card">
+              <div className="export-done-header">
+                <span>已匯出 {lastExport.ext}，可直接分享到 IG</span>
+                <button
+                  type="button"
+                  className="mini-link-btn"
+                  style={{ color: 'var(--muted)' }}
+                  onClick={() => setLastExport(null)}
+                  aria-label="關閉"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <div className="export-done-file">{lastExport.filename}</div>
+              <div className="export-done-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleShareLastExport}
+                >
+                  <Share2 size={15} />
+                  <span>分享到 IG</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => triggerDownload(lastExport.blob, lastExport.filename)}
+                >
+                  <Download size={15} />
+                  <span>下載</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {notice && !lastExport && (
             <div
               className={`notice-box ${notice.isError ? 'error' : ''}`}
               onClick={() => setNotice(null)}
