@@ -1,0 +1,1490 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Download,
+  ExternalLink,
+  Eye,
+  Film,
+  History,
+  Image as ImageIcon,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+  Save,
+  Search,
+  Shuffle,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  BACKGROUND_OPTIONS,
+  BACKDROP_OPTIONS,
+  COLOR_PALETTES,
+  DEFAULT_STORY_CONFIG,
+  GIPHY_QUICK_QUERIES,
+  PEXELS_QUICK_QUERIES,
+  STICKER_OPTIONS,
+  getPaletteById,
+} from './data/presets';
+import { exportStoryPng, exportStoryVideo } from './engine/exportStory';
+import { renderStoryFrame } from './engine/renderStory';
+import {
+  getSavedGiphyApiKey,
+  saveGiphyApiKey,
+  searchGiphyVideos,
+} from './services/giphy';
+import {
+  getSavedPexelsApiKey,
+  savePexelsApiKey,
+  searchPexelsPortraitVideos,
+} from './services/pexels';
+import {
+  DurationSeconds,
+  GiphySelection,
+  PexelsVideoSelection,
+  STORY_HEIGHT,
+  STORY_WIDTH,
+  SavedVerseEntry,
+  StoryConfig,
+  TextAnimation,
+} from './types';
+import { parsePastedVerse } from './utils/parseVerse';
+
+type TabId = 'verse' | 'bg' | 'style' | 'motion';
+
+const CONFIG_STORAGE_KEY = 'igbib_story_config_v2';
+const HISTORY_STORAGE_KEY = 'igbib_verse_history_v1';
+
+function loadInitialConfig(): StoryConfig {
+  try {
+    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (!raw) return DEFAULT_STORY_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<StoryConfig>;
+    return { ...DEFAULT_STORY_CONFIG, ...parsed };
+  } catch {
+    return DEFAULT_STORY_CONFIG;
+  }
+}
+
+function loadHistory(): SavedVerseEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export default function App() {
+  const [config, setConfig] = useState<StoryConfig>(loadInitialConfig);
+  const [activeTab, setActiveTab] = useState<TabId>('verse');
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [history, setHistory] = useState<SavedVerseEntry[]>(loadHistory);
+
+  // Pexels state
+  const [pexelsKey, setPexelsKey] = useState<string>(getSavedPexelsApiKey);
+  const [pexelsQuery, setPexelsQuery] = useState('sunrise');
+  const [pexelsResults, setPexelsResults] = useState<PexelsVideoSelection[]>([]);
+  const [pexelsLoading, setPexelsLoading] = useState(false);
+  const [pexelsError, setPexelsError] = useState<string | null>(null);
+
+  // GIPHY state
+  const [giphyKey, setGiphyKey] = useState<string>(getSavedGiphyApiKey);
+  const [giphyQuery, setGiphyQuery] = useState('good morning');
+  const [giphyMode, setGiphyMode] = useState<'gifs' | 'stickers'>('gifs');
+  const [giphyResults, setGiphyResults] = useState<GiphySelection[]>([]);
+  const [giphyLoading, setGiphyLoading] = useState(false);
+  const [giphyError, setGiphyError] = useState<string | null>(null);
+
+  // Export state
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportStatus, setExportStatus] = useState('');
+  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const configRef = useRef(config);
+  const isPlayingRef = useRef(isPlaying);
+  const timeRef = useRef(0);
+  const draggingRef = useRef<{ active: boolean; startY: number; startPos: number }>({
+    active: false,
+    startY: 0,
+    startPos: 0.5,
+  });
+
+  useEffect(() => {
+    configRef.current = config;
+    try {
+      localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    } catch {
+      // ignore storage errors
+    }
+  }, [config]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // ignore storage errors
+    }
+  }, [history]);
+
+  // Keep hidden video element synced when a Pexels video or GIPHY bg/sticker is active
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const activeUrl =
+      config.backgroundId === 'pexels'
+        ? config.pexelsVideo?.url
+        : config.giphyVideo?.mp4Url &&
+          (config.backgroundId === 'giphy' || config.giphyDisplayMode === 'sticker')
+        ? config.giphyVideo.mp4Url
+        : null;
+
+    if (activeUrl) {
+      if (video.src !== activeUrl) {
+        video.src = activeUrl;
+        video.load();
+      }
+      if (isPlaying) {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    } else {
+      video.pause();
+      video.removeAttribute('src');
+    }
+  }, [config.backgroundId, config.pexelsVideo, config.giphyVideo, config.giphyDisplayMode, isPlaying]);
+
+  // Live preview render loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastUiSync = 0;
+
+    const loop = (ts: number) => {
+      const dt = Math.min(0.08, (ts - lastTs) / 1000);
+      lastTs = ts;
+      const cfg = configRef.current;
+
+      if (isPlayingRef.current) {
+        timeRef.current = (timeRef.current + dt) % cfg.duration;
+      }
+
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (ctx) {
+        renderStoryFrame(ctx, cfg, timeRef.current, {
+          videoEl: videoRef.current,
+          includeSafeZone: cfg.showSafeZone,
+        });
+      }
+
+      if (ts - lastUiSync > 120) {
+        setCurrentTime(timeRef.current);
+        lastUiSync = ts;
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const updateConfig = useCallback(<K extends keyof StoryConfig>(key: K, value: StoryConfig[K]) => {
+    setConfig((prev) => ({ ...prev, [key]: value }));
+  }, []);
+
+  const applyAutoParse = (raw: string, showFeedback = true) => {
+    const parsed = parsePastedVerse(raw);
+    if (parsed.reference) {
+      setConfig((prev) => ({
+        ...prev,
+        verseText: parsed.verseText,
+        reference: parsed.reference!,
+      }));
+      if (showFeedback) {
+        setNotice({ text: `已自動偵測出處：${parsed.reference}` });
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const handleVersePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData.getData('text');
+    const parsed = parsePastedVerse(pasted);
+    if (parsed.reference) {
+      e.preventDefault();
+      setConfig((prev) => ({
+        ...prev,
+        verseText: parsed.verseText,
+        reference: parsed.reference!,
+      }));
+      setNotice({ text: `已自動拆分經文與出處：${parsed.reference}` });
+    }
+  };
+
+  const selectPalette = (paletteId: string) => {
+    const p = getPaletteById(paletteId);
+    setConfig((prev) => ({
+      ...prev,
+      paletteId,
+      useCustomColors: false,
+      customBg1: p.bg1,
+      customBg2: p.bg2,
+      customAccent: p.accent,
+      customText: p.text,
+      backdropColor: p.backdropColor,
+    }));
+  };
+
+  const handleRandomize = () => {
+    const bg = BACKGROUND_OPTIONS[Math.floor(Math.random() * BACKGROUND_OPTIONS.length)];
+    const pal = COLOR_PALETTES[Math.floor(Math.random() * COLOR_PALETTES.length)];
+    const bd = BACKDROP_OPTIONS[Math.floor(Math.random() * BACKDROP_OPTIONS.length)];
+    const st = STICKER_OPTIONS[Math.floor(Math.random() * STICKER_OPTIONS.length)];
+    setConfig((prev) => ({
+      ...prev,
+      backgroundId: bg.id,
+      paletteId: pal.id,
+      useCustomColors: false,
+      customBg1: pal.bg1,
+      customBg2: pal.bg2,
+      customAccent: pal.accent,
+      customText: pal.text,
+      backdropStyle: bd.id,
+      backdropColor: pal.backdropColor,
+      backdropOpacity: bd.id === 'none' ? 0 : bd.id === 'glass' ? 0.32 : 0.4,
+      sticker: st,
+    }));
+    timeRef.current = 0;
+    setCurrentTime(0);
+    setNotice({ text: `已套用：${pal.name} · ${bg.name}${st ? ` ${st}` : ''}` });
+  };
+
+  const handleReplay = () => {
+    timeRef.current = 0;
+    setCurrentTime(0);
+    if (videoRef.current && (config.backgroundId === 'pexels' || config.backgroundId === 'giphy')) {
+      videoRef.current.currentTime = 0;
+      videoRef.current.play().catch(() => {});
+    }
+    setIsPlaying(true);
+  };
+
+  const handleSaveToHistory = () => {
+    if (!config.verseText.trim()) return;
+    const entry: SavedVerseEntry = {
+      id: String(Date.now()),
+      verseText: config.verseText.trim(),
+      reference: config.reference.trim() || '未填寫出處',
+      paletteId: config.paletteId,
+      backgroundId: config.backgroundId,
+      createdAt: new Date().toLocaleDateString('zh-Hant'),
+    };
+    setHistory((prev) => [entry, ...prev].slice(0, 20));
+    setNotice({ text: '已儲存到本機經文紀錄' });
+  };
+
+  const handleDeleteHistory = (id: string) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleLoadHistory = (item: SavedVerseEntry) => {
+    const pal = getPaletteById(item.paletteId);
+    setConfig((prev) => ({
+      ...prev,
+      verseText: item.verseText,
+      reference: item.reference,
+      paletteId: pal.id,
+      backdropColor: pal.backdropColor,
+      backgroundId:
+        (item.backgroundId === 'pexels' && !prev.pexelsVideo) ||
+        (item.backgroundId === 'giphy' && !prev.giphyVideo)
+          ? 'bubbles'
+          : item.backgroundId,
+    }));
+    setNotice({ text: `已載入：${item.reference}` });
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    draggingRef.current = {
+      active: true,
+      startY: e.clientY,
+      startPos: config.verticalPos,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current.active) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const deltaRatio = (e.clientY - draggingRef.current.startY) / rect.height;
+    const nextPos = Math.max(0.28, Math.min(0.75, draggingRef.current.startPos + deltaRatio));
+    updateConfig('verticalPos', Number(nextPos.toFixed(3)));
+  };
+
+  const handlePointerUp = () => {
+    draggingRef.current.active = false;
+  };
+
+  const isAutoFooter = (val: string) =>
+    val.startsWith('Video by ') || val.startsWith('GIF · ');
+
+  const handleSelectProceduralBackground = (bgId: StoryConfig['backgroundId']) => {
+    setConfig((prev) => ({
+      ...prev,
+      backgroundId: bgId,
+      // Clear auto-filled attribution when switching back to built-in background
+      footerLabel: isAutoFooter(prev.footerLabel) ? '' : prev.footerLabel,
+    }));
+  };
+
+  const handleSelectPexelsVideo = (v: PexelsVideoSelection) => {
+    setConfig((prev) => ({
+      ...prev,
+      backgroundId: 'pexels',
+      pexelsVideo: v,
+      footerLabel: `Video by ${v.author} · Pexels`,
+    }));
+    setNotice({ text: `已套用 Pexels 影片，並自動署名：${v.author}` });
+  };
+
+  const handleSelectGiphyVideo = (g: GiphySelection) => {
+    setConfig((prev) => ({
+      ...prev,
+      backgroundId:
+        prev.giphyDisplayMode === 'background'
+          ? 'giphy'
+          : prev.backgroundId === 'giphy'
+          ? 'bubbles'
+          : prev.backgroundId,
+      giphyVideo: g,
+      footerLabel: isAutoFooter(prev.footerLabel) || !prev.footerLabel.trim()
+        ? 'GIF · GIPHY'
+        : prev.footerLabel,
+    }));
+    setNotice({
+      text:
+        config.giphyDisplayMode === 'sticker'
+          ? `已套用 GIF 貼紙（已自動標註 GIPHY）：${g.title}`
+          : `已套用滿版 GIF 背景（已自動標註 GIPHY）：${g.title}`,
+    });
+  };
+
+  const handlePexelsKeyChange = (val: string) => {
+    setPexelsKey(val);
+    savePexelsApiKey(val);
+  };
+
+  const handleGiphyKeyChange = (val: string) => {
+    setGiphyKey(val);
+    saveGiphyApiKey(val);
+  };
+
+  const handleGiphySearch = async (queryOverride?: string, modeOverride?: 'gifs' | 'stickers') => {
+    const q = queryOverride ?? giphyQuery;
+    const mode = modeOverride ?? giphyMode;
+    if (queryOverride !== undefined) setGiphyQuery(queryOverride);
+    if (modeOverride !== undefined) setGiphyMode(modeOverride);
+    setGiphyError(null);
+    setGiphyLoading(true);
+    try {
+      const results = await searchGiphyVideos(q, giphyKey, mode);
+      setGiphyResults(results);
+      if (results.length === 0) {
+        setGiphyError('找不到符合的 GIF，試試其他關鍵字（例如 happy / coffee）');
+      }
+    } catch (err) {
+      setGiphyError(err instanceof Error ? err.message : '搜尋失敗');
+    } finally {
+      setGiphyLoading(false);
+    }
+  };
+
+  const handlePexelsSearch = async (queryOverride?: string) => {
+    const q = queryOverride ?? pexelsQuery;
+    if (queryOverride) setPexelsQuery(queryOverride);
+    setPexelsError(null);
+    setPexelsLoading(true);
+    try {
+      const results = await searchPexelsPortraitVideos(q, pexelsKey);
+      setPexelsResults(results);
+      if (results.length === 0) {
+        setPexelsError('找不到符合的直式影片，試試別的英文關鍵字（如 clouds / ocean）');
+      }
+    } catch (err) {
+      setPexelsError(err instanceof Error ? err.message : '搜尋失敗');
+    } finally {
+      setPexelsLoading(false);
+    }
+  };
+
+  const handleExportPng = async () => {
+    setNotice(null);
+    setIsExporting(true);
+    setExportProgress(0.4);
+    setExportStatus('正在產生高解析度 PNG…');
+    try {
+      const result = await exportStoryPng(config, videoRef.current);
+      setExportProgress(1);
+      setNotice({ text: `已下載圖片：${result.filename}` });
+    } catch (err) {
+      setNotice({
+        text: err instanceof Error ? err.message : 'PNG 匯出失敗',
+        isError: true,
+      });
+    } finally {
+      setIsExporting(false);
+      setExportStatus('');
+      setExportProgress(0);
+    }
+  };
+
+  const handleExportVideo = async () => {
+    setNotice(null);
+    setIsExporting(true);
+    setExportProgress(0.02);
+    setExportStatus('準備匯出影片…');
+    try {
+      const result = await exportStoryVideo(
+        config,
+        videoRef.current,
+        (ratio, status) => {
+          setExportProgress(ratio);
+          setExportStatus(status);
+        }
+      );
+      setNotice({
+        text:
+          result.ext === 'mp4'
+            ? `已匯出 IG Story MP4：${result.filename}`
+            : `已匯出 ${result.filename}（此瀏覽器不支援原生 MP4 編碼）`,
+      });
+    } catch (err) {
+      setNotice({
+        text: err instanceof Error ? err.message : '影片匯出失敗',
+        isError: true,
+      });
+    } finally {
+      setIsExporting(false);
+      setExportStatus('');
+      setExportProgress(0);
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      {/* Hidden (not display:none so browsers keep decoding frames) CORS-enabled video element */}
+      <video
+        ref={videoRef}
+        crossOrigin="anonymous"
+        muted
+        loop
+        playsInline
+        autoPlay
+        onCanPlay={(e) => {
+          if (isPlayingRef.current) {
+            e.currentTarget.play().catch(() => {});
+          }
+        }}
+        onLoadedData={(e) => {
+          if (isPlayingRef.current) {
+            e.currentTarget.play().catch(() => {});
+          }
+        }}
+        style={{
+          position: 'fixed',
+          left: -20,
+          top: -20,
+          width: 2,
+          height: 2,
+          opacity: 0.001,
+          pointerEvents: 'none',
+        }}
+      />
+
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">
+            <Sparkles size={15} />
+          </div>
+          <div>
+            <div className="brand-title">微光經文</div>
+            <div className="brand-sub">IG Story 9:16</div>
+          </div>
+        </div>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`icon-btn ${config.showSafeZone ? 'active' : ''}`}
+            onClick={() => updateConfig('showSafeZone', !config.showSafeZone)}
+            title="切換 IG 安全區參考線"
+          >
+            <Eye size={14} />
+            <span className="hide-xs">安全區</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={handleRandomize}
+            title="隨機切換背景與配色"
+          >
+            <Shuffle size={14} />
+            <span className="hide-xs">換個靈感</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn mobile-export-btn"
+            onClick={handleExportVideo}
+            disabled={isExporting}
+            title="一鍵匯出 MP4"
+          >
+            <Download size={14} />
+            <span>MP4</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        {/* Preview Pane (always visible on mobile & desktop!) */}
+        <section className="preview-pane">
+          <div className="preview-stage">
+            <div
+              className="story-frame"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+            >
+              <canvas
+                ref={canvasRef}
+                width={STORY_WIDTH}
+                height={STORY_HEIGHT}
+                className="story-canvas"
+              />
+            </div>
+
+            <div className="mobile-side-tools">
+              <button
+                type="button"
+                className="icon-btn round"
+                onClick={() => setIsPlaying((p) => !p)}
+                title={isPlaying ? '暫停' : '播放'}
+              >
+                {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+              <button
+                type="button"
+                className="icon-btn round"
+                onClick={handleReplay}
+                title="重播"
+              >
+                <RotateCcw size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn round"
+                onClick={handleExportPng}
+                disabled={isExporting}
+                title="匯出 PNG"
+              >
+                <ImageIcon size={15} />
+              </button>
+              <span className="time-pill vertical">{currentTime.toFixed(1)}s</span>
+            </div>
+          </div>
+
+          <div className="preview-controls desktop-only">
+            <div className="playback-group">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setIsPlaying((p) => !p)}
+              >
+                {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+                <span>{isPlaying ? '暫停' : '播放'}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={handleReplay}
+                title="重播動畫"
+              >
+                <RotateCcw size={14} />
+              </button>
+              <span className="time-pill">
+                {currentTime.toFixed(1)}s / {config.duration}s
+              </span>
+            </div>
+            <span className="drag-hint">可上下拖曳調整經文位置</span>
+          </div>
+
+          <div className="export-bar desktop-only">
+            <button
+              type="button"
+              className="btn"
+              onClick={handleExportPng}
+              disabled={isExporting}
+            >
+              <ImageIcon size={16} />
+              <span>匯出 PNG</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleExportVideo}
+              disabled={isExporting}
+            >
+              <Download size={16} />
+              <span>匯出 MP4 ({config.duration}s)</span>
+            </button>
+          </div>
+
+          {isExporting && (
+            <div className="progress-card">
+              <div className="progress-text">
+                <span>{exportStatus}</span>
+                <span>{Math.round(exportProgress * 100)}%</span>
+              </div>
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${Math.round(exportProgress * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {notice && (
+            <div
+              className={`notice-box ${notice.isError ? 'error' : ''}`}
+              onClick={() => setNotice(null)}
+            >
+              {notice.text}
+            </div>
+          )}
+        </section>
+
+        {/* Editor Pane (bottom sheet with sticky bottom tabs on mobile!) */}
+        <aside className="editor-pane">
+          <div className="panel-scroll">
+            {/* Tab 1: Verse */}
+            {activeTab === 'verse' && (
+              <>
+                <div className="field">
+                  <div className="field-row">
+                    <label className="label" htmlFor="verse-input">
+                      貼上經文（自動偵測出處）
+                    </label>
+                    <a
+                      className="rcuv-link"
+                      href="https://rcuv.hkbs.org.hk/"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <span>RCUV</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  </div>
+                  <textarea
+                    id="verse-input"
+                    value={config.verseText}
+                    onChange={(e) => updateConfig('verseText', e.target.value)}
+                    onPaste={handleVersePaste}
+                    placeholder="直接貼上整段（含括號出處會自動拆開）…"
+                  />
+                  <div className="field-row">
+                    <span className="small-hint">
+                      支援自動辨識例如：( 耶利米哀歌 3:23-24 和合本2010 )
+                    </span>
+                    <button
+                      type="button"
+                      className="mini-link-btn"
+                      onClick={() => {
+                        if (!applyAutoParse(config.verseText)) {
+                          setNotice({ text: '沒有偵測到括號或末行出處' });
+                        }
+                      }}
+                    >
+                      手動拆分
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label className="label" htmlFor="ref-input">
+                    經文出處
+                  </label>
+                  <input
+                    id="ref-input"
+                    type="text"
+                    value={config.reference}
+                    onChange={(e) => updateConfig('reference', e.target.value)}
+                    placeholder="例如：耶利米哀歌 3:23-24"
+                  />
+                </div>
+
+                <div className="field">
+                  <span className="label">動態貼紙（輕鬆／可愛／情緒）</span>
+                  <div className="sticker-grid">
+                    {STICKER_OPTIONS.map((em) => (
+                      <button
+                        key={em || 'none'}
+                        type="button"
+                        className={`sticker-btn ${config.sticker === em ? 'active' : ''}`}
+                        onClick={() => updateConfig('sticker', em)}
+                      >
+                        {em || '無'}
+                      </button>
+                    ))}
+                  </div>
+                  {config.sticker && (
+                    <div className="chip-grid cols-4" style={{ marginTop: 4 }}>
+                      {(
+                        [
+                          { id: 'float', name: '漂浮' },
+                          { id: 'bounce', name: '彈跳' },
+                          { id: 'spin', name: '搖擺' },
+                          { id: 'static', name: '靜止' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`chip center compact ${
+                            config.stickerMotion === m.id ? 'active' : ''
+                          }`}
+                          onClick={() => updateConfig('stickerMotion', m.id)}
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="two-col">
+                  <div className="field">
+                    <label className="label" htmlFor="date-input">
+                      日期標記
+                    </label>
+                    <input
+                      id="date-input"
+                      type="text"
+                      value={config.dateText}
+                      onChange={(e) => updateConfig('dateText', e.target.value)}
+                      placeholder="2027.01.01"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label" htmlFor="footer-input">
+                      底部小字（選填）
+                    </label>
+                    <input
+                      id="footer-input"
+                      type="text"
+                      value={config.footerLabel}
+                      onChange={(e) => updateConfig('footerLabel', e.target.value)}
+                      placeholder="留空不顯示"
+                    />
+                  </div>
+                </div>
+
+                <div className="toggle-list">
+                  <label className="toggle-row">
+                    <span>顯示引號裝飾（“）</span>
+                    <input
+                      type="checkbox"
+                      checked={config.showQuoteMark}
+                      onChange={(e) => updateConfig('showQuoteMark', e.target.checked)}
+                    />
+                  </label>
+                  <label className="toggle-row">
+                    <span>顯示頂部日期</span>
+                    <input
+                      type="checkbox"
+                      checked={config.showDate}
+                      onChange={(e) => updateConfig('showDate', e.target.checked)}
+                    />
+                  </label>
+                </div>
+
+                <button type="button" className="btn" onClick={handleSaveToHistory}>
+                  <Save size={15} />
+                  <span>儲存此經文到本機紀錄</span>
+                </button>
+              </>
+            )}
+
+            {/* Tab 2: Background */}
+            {activeTab === 'bg' && (
+              <>
+                <div className="field">
+                  <span className="label">內建動態背景（免設定、離線可用）</span>
+                  <div className="chip-grid cols-3">
+                    {BACKGROUND_OPTIONS.map((bg) => (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        className={`chip center ${config.backgroundId === bg.id ? 'active' : ''}`}
+                        onClick={() => handleSelectProceduralBackground(bg.id)}
+                      >
+                        <div className="chip-title">{bg.name}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <span className="label">配色主題</span>
+                  <div className="palette-grid">
+                    {COLOR_PALETTES.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`palette-card ${
+                          !config.useCustomColors && config.paletteId === p.id ? 'active' : ''
+                        }`}
+                        onClick={() => selectPalette(p.id)}
+                      >
+                        <span
+                          className="palette-swatch"
+                          style={{
+                            background: `linear-gradient(135deg, ${p.bg1}, ${p.bg2} 70%, ${p.accent})`,
+                          }}
+                        />
+                        <span>{p.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">自訂顏色</span>
+                    <label
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--muted)',
+                        display: 'flex',
+                        gap: 6,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={config.useCustomColors}
+                        onChange={(e) => updateConfig('useCustomColors', e.target.checked)}
+                      />
+                      啟用自訂
+                    </label>
+                  </div>
+                  <div className="color-row">
+                    <label className="color-item">
+                      <input
+                        type="color"
+                        value={config.customBg1}
+                        onChange={(e) => {
+                          updateConfig('useCustomColors', true);
+                          updateConfig('customBg1', e.target.value);
+                        }}
+                      />
+                      <span>主底色</span>
+                    </label>
+                    <label className="color-item">
+                      <input
+                        type="color"
+                        value={config.customBg2}
+                        onChange={(e) => {
+                          updateConfig('useCustomColors', true);
+                          updateConfig('customBg2', e.target.value);
+                        }}
+                      />
+                      <span>副底色</span>
+                    </label>
+                    <label className="color-item">
+                      <input
+                        type="color"
+                        value={config.customAccent}
+                        onChange={(e) => {
+                          updateConfig('useCustomColors', true);
+                          updateConfig('customAccent', e.target.value);
+                        }}
+                      />
+                      <span>點綴光</span>
+                    </label>
+                    <label className="color-item">
+                      <input
+                        type="color"
+                        value={config.customText}
+                        onChange={(e) => {
+                          updateConfig('useCustomColors', true);
+                          updateConfig('customText', e.target.value);
+                        }}
+                      />
+                      <span>文字</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">背景動態速度</span>
+                    <span className="value-badge">{config.motionSpeed.toFixed(1)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.3"
+                    max="2.0"
+                    step="0.1"
+                    value={config.motionSpeed}
+                    onChange={(e) => updateConfig('motionSpeed', Number(e.target.value))}
+                  />
+                </div>
+
+                {/* Optional GIPHY GIF Search */}
+                <div className="pexels-box">
+                  <div className="field-row">
+                    <span className="label">GIPHY 動態 GIF（選填）</span>
+                    <a
+                      className="rcuv-link"
+                      href="https://developers.giphy.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <span>申請 API Key</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  </div>
+                  <input
+                    type="password"
+                    value={giphyKey}
+                    onChange={(e) => handleGiphyKeyChange(e.target.value)}
+                    placeholder="貼上你的 GIPHY API Key（僅存於本機）"
+                  />
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center compact ${
+                        config.giphyDisplayMode === 'sticker' ? 'active' : ''
+                      }`}
+                      onClick={() => updateConfig('giphyDisplayMode', 'sticker')}
+                    >
+                      顯示為貼紙
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center compact ${
+                        config.giphyDisplayMode === 'background' ? 'active' : ''
+                      }`}
+                      onClick={() => {
+                        setConfig((prev) => ({
+                          ...prev,
+                          giphyDisplayMode: 'background',
+                          backgroundId: prev.giphyVideo ? 'giphy' : prev.backgroundId,
+                        }));
+                      }}
+                    >
+                      滿版背景
+                    </button>
+                  </div>
+                  {config.giphyVideo && config.giphyDisplayMode === 'sticker' && (
+                    <div className="field">
+                      <div className="field-row">
+                        <span className="small-hint">貼紙大小</span>
+                        <span className="value-badge">{config.giphyStickerSize} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="160"
+                        max="440"
+                        step="10"
+                        value={config.giphyStickerSize}
+                        onChange={(e) => updateConfig('giphyStickerSize', Number(e.target.value))}
+                      />
+                    </div>
+                  )}
+                  {config.giphyVideo && (
+                    <button
+                      type="button"
+                      className="mini-link-btn"
+                      style={{ alignSelf: 'flex-start', color: '#fca5a5' }}
+                      onClick={() => {
+                        setConfig((prev) => ({
+                          ...prev,
+                          giphyVideo: null,
+                          backgroundId: prev.backgroundId === 'giphy' ? 'bubbles' : prev.backgroundId,
+                          footerLabel: prev.footerLabel === 'GIF · GIPHY' ? '' : prev.footerLabel,
+                        }));
+                      }}
+                    >
+                      移除目前選用的 GIF
+                    </button>
+                  )}
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center compact ${giphyMode === 'gifs' ? 'active' : ''}`}
+                      onClick={() => setGiphyMode('gifs')}
+                    >
+                      搜 GIFs
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center compact ${giphyMode === 'stickers' ? 'active' : ''}`}
+                      onClick={() => setGiphyMode('stickers')}
+                    >
+                      搜 Stickers
+                    </button>
+                  </div>
+                  <div className="pexels-search-row">
+                    <input
+                      type="text"
+                      value={giphyQuery}
+                      onChange={(e) => setGiphyQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleGiphySearch();
+                      }}
+                      placeholder="關鍵字，留空可看熱門 Trending"
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 42, whiteSpace: 'nowrap' }}
+                      onClick={() => handleGiphySearch()}
+                      disabled={giphyLoading}
+                    >
+                      <Search size={14} />
+                      <span>{giphyLoading ? '搜尋中' : '搜尋'}</span>
+                    </button>
+                  </div>
+                  <div className="quick-tags">
+                    {GIPHY_QUICK_QUERIES.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        className="quick-tag"
+                        onClick={() => handleGiphySearch(q)}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                  {giphyError && (
+                    <p className="small-hint" style={{ color: '#fca5a5' }}>
+                      {giphyError}
+                    </p>
+                  )}
+                  {giphyResults.length > 0 && (
+                    <div className="video-grid">
+                      {giphyResults.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className={`video-thumb ${
+                            config.giphyVideo?.id === g.id ? 'active' : ''
+                          }`}
+                          onClick={() => handleSelectGiphyVideo(g)}
+                          title={g.title}
+                        >
+                          <img src={g.thumbnail} alt={g.title} loading="lazy" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="small-hint">
+                    Powered by GIPHY（會以 MP4 方式載入，可直接合成進匯出的 Story 影片）。
+                  </p>
+                </div>
+
+                {/* Optional Pexels Video Search */}
+                <div className="pexels-box">
+                  <div className="field-row">
+                    <span className="label">Pexels 免費直式影片（選填）</span>
+                    <a
+                      className="rcuv-link"
+                      href="https://www.pexels.com/api/"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <span>申請 API Key</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  </div>
+                  <input
+                    type="password"
+                    value={pexelsKey}
+                    onChange={(e) => handlePexelsKeyChange(e.target.value)}
+                    placeholder="貼上你的 Pexels API Key（僅存於本機）"
+                  />
+                  <div className="pexels-search-row">
+                    <input
+                      type="text"
+                      value={pexelsQuery}
+                      onChange={(e) => setPexelsQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handlePexelsSearch();
+                      }}
+                      placeholder="英文關鍵字，如 sunrise / ocean"
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 42, whiteSpace: 'nowrap' }}
+                      onClick={() => handlePexelsSearch()}
+                      disabled={pexelsLoading}
+                    >
+                      <Search size={14} />
+                      <span>{pexelsLoading ? '搜尋中' : '搜尋'}</span>
+                    </button>
+                  </div>
+                  <div className="quick-tags">
+                    {PEXELS_QUICK_QUERIES.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        className="quick-tag"
+                        onClick={() => handlePexelsSearch(q)}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                  {pexelsError && (
+                    <p className="small-hint" style={{ color: '#fca5a5' }}>
+                      {pexelsError}
+                    </p>
+                  )}
+                  {pexelsResults.length > 0 && (
+                    <div className="video-grid">
+                      {pexelsResults.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          className={`video-thumb ${
+                            config.backgroundId === 'pexels' && config.pexelsVideo?.id === v.id
+                              ? 'active'
+                              : ''
+                          }`}
+                          onClick={() => handleSelectPexelsVideo(v)}
+                          title={`作者：${v.author}`}
+                        >
+                          <img src={v.thumbnail} alt={v.author} loading="lazy" />
+                          <span className="video-duration">{Math.round(v.duration)}s</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Tab 3: Backdrop & Typography */}
+            {activeTab === 'style' && (
+              <>
+                <div className="field">
+                  <span className="label">遮罩樣式（Backdrop）</span>
+                  <div className="chip-grid cols-3">
+                    {BACKDROP_OPTIONS.map((bd) => (
+                      <button
+                        key={bd.id}
+                        type="button"
+                        className={`chip center ${config.backdropStyle === bd.id ? 'active' : ''}`}
+                        onClick={() => updateConfig('backdropStyle', bd.id)}
+                      >
+                        {bd.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {config.backdropStyle !== 'none' && (
+                  <>
+                    <div className="field">
+                      <div className="field-row">
+                        <span className="label">遮罩不透明度</span>
+                        <span className="value-badge">
+                          {Math.round(config.backdropOpacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="0.85"
+                        step="0.02"
+                        value={config.backdropOpacity}
+                        onChange={(e) => updateConfig('backdropOpacity', Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <div className="field-row">
+                        <span className="label">遮罩顏色</span>
+                        <input
+                          type="color"
+                          value={config.backdropColor}
+                          onChange={(e) => updateConfig('backdropColor', e.target.value)}
+                          style={{ width: 64, height: 32 }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="field">
+                  <span className="label">字體風格</span>
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center ${config.fontStyle === 'sans' ? 'active' : ''}`}
+                      onClick={() => updateConfig('fontStyle', 'sans')}
+                    >
+                      思源黑體（預設）
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center ${config.fontStyle === 'serif' ? 'active' : ''}`}
+                      onClick={() => updateConfig('fontStyle', 'serif')}
+                      style={{ fontFamily: '"Noto Serif TC", Georgia, serif' }}
+                    >
+                      思源宋體
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <span className="label">對齊方式</span>
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center ${config.textAlign === 'center' ? 'active' : ''}`}
+                      onClick={() => updateConfig('textAlign', 'center')}
+                    >
+                      置中對齊
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center ${config.textAlign === 'left' ? 'active' : ''}`}
+                      onClick={() => updateConfig('textAlign', 'left')}
+                    >
+                      靠左對齊
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">經文字級</span>
+                    <span className="value-badge">{config.fontSize} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="40"
+                    max="88"
+                    step="2"
+                    value={config.fontSize}
+                    onChange={(e) => updateConfig('fontSize', Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">行距</span>
+                    <span className="value-badge">{config.lineHeight.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="1.35"
+                    max="2.1"
+                    step="0.05"
+                    value={config.lineHeight}
+                    onChange={(e) => updateConfig('lineHeight', Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">垂直位置（可直接在預覽拖曳）</span>
+                    <span className="value-badge">{Math.round(config.verticalPos * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.28"
+                    max="0.75"
+                    step="0.01"
+                    value={config.verticalPos}
+                    onChange={(e) => updateConfig('verticalPos', Number(e.target.value))}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Tab 4: Animation & History */}
+            {activeTab === 'motion' && (
+              <>
+                <div className="field">
+                  <span className="label">影片長度（IG Story 建議 6–10 秒）</span>
+                  <div className="chip-grid cols-4">
+                    {([6, 8, 10, 15] as DurationSeconds[]).map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={`chip center ${config.duration === sec ? 'active' : ''}`}
+                        onClick={() => {
+                          updateConfig('duration', sec);
+                          timeRef.current = 0;
+                          setCurrentTime(0);
+                        }}
+                      >
+                        {sec} 秒
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <span className="label">文字進場動畫</span>
+                  <div className="chip-grid cols-3">
+                    {(
+                      [
+                        { id: 'fade-up', name: '淡入上浮' },
+                        { id: 'fade', name: '柔和淡入' },
+                        { id: 'none', name: '靜態顯示' },
+                      ] as Array<{ id: TextAnimation; name: string }>
+                    ).map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`chip center ${config.textAnimation === a.id ? 'active' : ''}`}
+                        onClick={() => {
+                          updateConfig('textAnimation', a.id);
+                          handleReplay();
+                        }}
+                      >
+                        {a.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">匯出檔案</span>
+                  </div>
+                  <div className="export-bar" style={{ width: '100%' }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={handleExportPng}
+                      disabled={isExporting}
+                    >
+                      <ImageIcon size={16} />
+                      <span>匯出 PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleExportVideo}
+                      disabled={isExporting}
+                    >
+                      <Download size={16} />
+                      <span>匯出 MP4</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="label">本機經文紀錄（最多 20 筆）</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ height: 28, fontSize: 11 }}
+                      onClick={handleSaveToHistory}
+                    >
+                      <Save size={12} />
+                      <span>儲存目前</span>
+                    </button>
+                  </div>
+                  {history.length === 0 ? (
+                    <p className="small-hint">
+                      尚未有紀錄。每天做好經文後可以按「儲存」，方便日後回顧。
+                    </p>
+                  ) : (
+                    <div className="history-list">
+                      {history.map((item) => (
+                        <div key={item.id} className="history-item">
+                          <div className="history-text" onClick={() => handleLoadHistory(item)}>
+                            <div className="history-ref">{item.reference}</div>
+                            <div className="history-snippet">{item.verseText}</div>
+                            <div className="history-date">{item.createdAt}</div>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ height: 30, padding: '0 8px' }}
+                            onClick={() => handleDeleteHistory(item.id)}
+                            title="刪除此紀錄"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          <nav className="tabs">
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'verse' ? 'active' : ''}`}
+              onClick={() => setActiveTab('verse')}
+            >
+              <BookOpen size={17} />
+              <span>經文</span>
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'bg' ? 'active' : ''}`}
+              onClick={() => setActiveTab('bg')}
+            >
+              <Film size={17} />
+              <span>背景</span>
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'style' ? 'active' : ''}`}
+              onClick={() => setActiveTab('style')}
+            >
+              <Layers size={17} />
+              <span>遮罩排版</span>
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'motion' ? 'active' : ''}`}
+              onClick={() => setActiveTab('motion')}
+            >
+              <History size={17} />
+              <span>動畫紀錄</span>
+            </button>
+          </nav>
+        </aside>
+      </main>
+    </div>
+  );
+}
