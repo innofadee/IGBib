@@ -63,6 +63,61 @@ function drawVideoCover(ctx: CanvasRenderingContext2D, video: HTMLVideoElement) 
   ctx.drawImage(video, sx, sy, sw, sh, 0, 0, STORY_WIDTH, STORY_HEIGHT);
 }
 
+function drawVideoScaled(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  scale: number
+) {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+  const safeScale = Math.max(0.2, Math.min(3, Number.isFinite(scale) ? scale : 1));
+  const coverScale = Math.max(STORY_WIDTH / vw, STORY_HEIGHT / vh);
+  const drawScale = coverScale * safeScale;
+  const drawW = vw * drawScale;
+  const drawH = vh * drawScale;
+  const dx = (STORY_WIDTH - drawW) / 2;
+  const dy = (STORY_HEIGHT - drawH) / 2;
+  ctx.drawImage(video, dx, dy, drawW, drawH);
+}
+
+export interface StickerRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function getGiphyStickerRect(
+  config: StoryConfig,
+  videoEl?: HTMLVideoElement | null
+): StickerRect | null {
+  if (
+    !config.giphyVideo ||
+    config.giphyDisplayMode !== 'sticker' ||
+    !videoEl ||
+    videoEl.readyState < 2 ||
+    videoEl.videoWidth <= 0 ||
+    videoEl.videoHeight <= 0
+  ) {
+    return null;
+  }
+  const maxDim = config.giphyStickerSize || 280;
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const scaleRatio = Math.min(maxDim / vw, maxDim / vh);
+  const w = vw * scaleRatio;
+  const h = vh * scaleRatio;
+  const cx = (Number.isFinite(config.giphyStickerX) ? config.giphyStickerX : 0.5) * STORY_WIDTH;
+  const cy = (Number.isFinite(config.giphyStickerY) ? config.giphyStickerY : 0.25) * STORY_HEIGHT;
+  return {
+    x: cx - w / 2,
+    y: cy - h / 2,
+    w,
+    h,
+  };
+}
+
 // Wrap Traditional Chinese + English mixed text nicely by character/word width
 function wrapText(
   ctx: CanvasRenderingContext2D,
@@ -126,7 +181,15 @@ export function renderStoryFrame(
 
   if (useFullScreenVideo) {
     if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
-      drawVideoCover(ctx, videoEl);
+      if (config.backgroundId === 'giphy') {
+        const bgScale = Number.isFinite(config.giphyBgScale) ? config.giphyBgScale : 1;
+        if (bgScale < 0.999) {
+          drawProceduralBackground(ctx, 'minimal', colors, timeSeconds * config.motionSpeed);
+        }
+        drawVideoScaled(ctx, videoEl, bgScale);
+      } else {
+        drawVideoCover(ctx, videoEl);
+      }
     } else {
       drawProceduralBackground(ctx, 'aurora', colors, timeSeconds * config.motionSpeed);
     }
@@ -302,27 +365,17 @@ export function renderStoryFrame(
     ctx.restore();
   }
 
-  // 9. Animated GIPHY sticker OR emoji sticker above the verse card
-  const hasGiphySticker =
-    Boolean(config.giphyVideo) &&
-    config.giphyDisplayMode === 'sticker' &&
-    Boolean(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0);
+  // 9. Animated GIPHY sticker OR emoji sticker
+  const giphyRect = getGiphyStickerRect(config, videoEl);
 
-  if (hasGiphySticker && videoEl) {
+  if (giphyRect && videoEl) {
     ctx.save();
-    const maxDim = config.giphyStickerSize || 280;
-    const vw = videoEl.videoWidth;
-    const vh = videoEl.videoHeight;
-    const scaleRatio = Math.min(maxDim / vw, maxDim / vh);
-    const drawW = vw * scaleRatio;
-    const drawH = vh * scaleRatio;
-    const gx = (STORY_WIDTH - drawW) / 2;
-    const gy = Math.max(SAFE_ZONE.top + 48, cardY - drawH - 28);
+    const { x: gx, y: gy, w: drawW, h: drawH } = giphyRect;
 
     ctx.globalAlpha = Math.max(0.2, verseAlpha);
     ctx.shadowColor = 'rgba(0,0,0,0.32)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 8;
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 6;
     drawRoundedRect(ctx, gx, gy, drawW, drawH, 26);
     ctx.save();
     ctx.clip();

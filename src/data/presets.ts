@@ -194,4 +194,7 @@ export const DEFAULT_STORY_CONFIG: StoryConfig = {
   giphyVideo: null,
   giphyDisplayMode: 'sticker',
   giphyStickerSize: 280,
+  giphyStickerX: 0.5,
+  giphyStickerY: 0.25,
+  giphyBgScale: 1,
 };

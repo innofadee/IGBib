@@ -37,7 +37,7 @@ import {
   shareBlobFile,
   triggerDownload,
 } from './engine/exportStory';
-import { renderStoryFrame } from './engine/renderStory';
+import { getGiphyStickerRect, renderStoryFrame } from './engine/renderStory';
 import {
   getSavedGiphyApiKey,
   saveGiphyApiKey,
@@ -160,10 +160,22 @@ export default function App() {
   const configRef = useRef(config);
   const isPlayingRef = useRef(isPlaying);
   const timeRef = useRef(0);
-  const draggingRef = useRef<{ active: boolean; startY: number; startPos: number }>({
+  const draggingRef = useRef<{
+    active: boolean;
+    mode: 'verse' | 'sticker';
+    startX: number;
+    startY: number;
+    startPos: number;
+    startStickerX: number;
+    startStickerY: number;
+  }>({
     active: false,
+    mode: 'verse',
+    startX: 0,
     startY: 0,
     startPos: 0.5,
+    startStickerX: 0.5,
+    startStickerY: 0.25,
   });
 
   useEffect(() => {
@@ -402,10 +414,26 @@ export default function App() {
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const canvasX = ((e.clientX - rect.left) / rect.width) * STORY_WIDTH;
+    const canvasY = ((e.clientY - rect.top) / rect.height) * STORY_HEIGHT;
+    const stickerRect = getGiphyStickerRect(config, videoRef.current);
+    const pad = 18;
+    const hitSticker =
+      stickerRect !== null &&
+      canvasX >= stickerRect.x - pad &&
+      canvasX <= stickerRect.x + stickerRect.w + pad &&
+      canvasY >= stickerRect.y - pad &&
+      canvasY <= stickerRect.y + stickerRect.h + pad;
+
     draggingRef.current = {
       active: true,
+      mode: hitSticker ? 'sticker' : 'verse',
+      startX: e.clientX,
       startY: e.clientY,
       startPos: config.verticalPos,
+      startStickerX: Number.isFinite(config.giphyStickerX) ? config.giphyStickerX : 0.5,
+      startStickerY: Number.isFinite(config.giphyStickerY) ? config.giphyStickerY : 0.25,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
@@ -413,6 +441,18 @@ export default function App() {
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current.active) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    if (draggingRef.current.mode === 'sticker') {
+      const dxRatio = (e.clientX - draggingRef.current.startX) / rect.width;
+      const dyRatio = (e.clientY - draggingRef.current.startY) / rect.height;
+      const nextX = Math.max(0.0, Math.min(1.0, draggingRef.current.startStickerX + dxRatio));
+      const nextY = Math.max(0.0, Math.min(1.0, draggingRef.current.startStickerY + dyRatio));
+      setConfig((prev) => ({
+        ...prev,
+        giphyStickerX: Number(nextX.toFixed(3)),
+        giphyStickerY: Number(nextY.toFixed(3)),
+      }));
+      return;
+    }
     const deltaRatio = (e.clientY - draggingRef.current.startY) / rect.height;
     const nextPos = Math.max(0.28, Math.min(0.75, draggingRef.current.startPos + deltaRatio));
     updateConfig('verticalPos', Number(nextPos.toFixed(3)));
@@ -752,7 +792,11 @@ export default function App() {
                 {currentTime.toFixed(1)}s / {config.duration}s
               </span>
             </div>
-            <span className="drag-hint">可上下拖曳調整經文位置</span>
+            <span className="drag-hint">
+              {config.giphyVideo && config.giphyDisplayMode === 'sticker'
+                ? '可自由拖曳 GIF 貼紙，或上下拖曳經文'
+                : '可上下拖曳調整經文位置'}
+            </span>
           </div>
 
           <div className="export-bar desktop-only">
@@ -1222,19 +1266,127 @@ export default function App() {
                     </button>
                   </div>
                   {config.giphyVideo && config.giphyDisplayMode === 'sticker' && (
+                    <>
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">貼紙大小</span>
+                          <span className="value-badge">{config.giphyStickerSize} px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="160"
+                          max="440"
+                          step="10"
+                          value={config.giphyStickerSize}
+                          onChange={(e) =>
+                            updateConfig('giphyStickerSize', Number(e.target.value))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">貼紙水平位置（亦可直接在預覽拖曳）</span>
+                          <span className="value-badge">
+                            {Math.round(config.giphyStickerX * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          value={config.giphyStickerX}
+                          onChange={(e) =>
+                            updateConfig('giphyStickerX', Number(e.target.value))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">貼紙垂直位置</span>
+                          <span className="value-badge">
+                            {Math.round(config.giphyStickerY * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          value={config.giphyStickerY}
+                          onChange={(e) =>
+                            updateConfig('giphyStickerY', Number(e.target.value))
+                          }
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="mini-link-btn"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() => {
+                          setConfig((prev) => ({
+                            ...prev,
+                            giphyStickerX: 0.5,
+                            giphyStickerY: 0.25,
+                          }));
+                        }}
+                      >
+                        重設貼紙位置
+                      </button>
+                    </>
+                  )}
+                  {config.giphyVideo && config.giphyDisplayMode === 'background' && (
                     <div className="field">
                       <div className="field-row">
-                        <span className="small-hint">貼紙大小</span>
-                        <span className="value-badge">{config.giphyStickerSize} px</span>
+                        <span className="small-hint">背景縮放比例</span>
+                        <span className="value-badge">
+                          {(config.giphyBgScale ?? 1).toFixed(2)}x
+                        </span>
                       </div>
                       <input
                         type="range"
-                        min="160"
-                        max="440"
-                        step="10"
-                        value={config.giphyStickerSize}
-                        onChange={(e) => updateConfig('giphyStickerSize', Number(e.target.value))}
+                        min="0.25"
+                        max="2.5"
+                        step="0.05"
+                        value={config.giphyBgScale ?? 1}
+                        onChange={(e) => updateConfig('giphyBgScale', Number(e.target.value))}
                       />
+                      <div className="chip-grid" style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="chip center compact"
+                          onClick={() => {
+                            const v = videoRef.current;
+                            if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+                              const coverScale = Math.max(
+                                STORY_WIDTH / v.videoWidth,
+                                STORY_HEIGHT / v.videoHeight
+                              );
+                              const containScale = Math.min(
+                                STORY_WIDTH / v.videoWidth,
+                                STORY_HEIGHT / v.videoHeight
+                              );
+                              updateConfig(
+                                'giphyBgScale',
+                                Number((containScale / coverScale).toFixed(2))
+                              );
+                            } else {
+                              updateConfig('giphyBgScale', 0.5);
+                            }
+                          }}
+                        >
+                          完整顯示
+                        </button>
+                        <button
+                          type="button"
+                          className={`chip center compact ${
+                            Math.abs((config.giphyBgScale ?? 1) - 1) < 0.01 ? 'active' : ''
+                          }`}
+                          onClick={() => updateConfig('giphyBgScale', 1)}
+                        >
+                          填滿畫面 (1.0x)
+                        </button>
+                      </div>
                     </div>
                   )}
                   {config.giphyVideo && (

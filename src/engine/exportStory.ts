@@ -60,7 +60,7 @@ export async function exportStoryPng(
   const canvas = document.createElement('canvas');
   canvas.width = STORY_WIDTH;
   canvas.height = STORY_HEIGHT;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('無法建立 Canvas 繪圖環境');
 
   if (typeof document.fonts?.ready !== 'undefined') {
@@ -117,12 +117,37 @@ async function supportsWebCodecsH264(): Promise<string | null> {
   return null;
 }
 
+function waitForNextVideoFrame(video: HTMLVideoElement): Promise<void> {
+  const rvfc = (
+    video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    }
+  ).requestVideoFrameCallback;
+  if (typeof rvfc !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 120);
+    rvfc.call(video, () => {
+      window.clearTimeout(timer);
+      finish();
+    });
+  });
+}
+
 async function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<void> {
   const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
   // Use epsilon slightly inside duration so modulo doesn't jump past the last decodable frame
   const safeDuration = Math.max(0.1, duration - 0.02);
   const target = timeSec % safeDuration;
-  if (Math.abs(video.currentTime - target) < 0.015) return;
+  if (Math.abs(video.currentTime - target) < 0.008 && !video.seeking) return;
   await new Promise<void>((resolve) => {
     let done = false;
     const finish = () => {
@@ -136,6 +161,7 @@ async function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<vo
     window.setTimeout(finish, 800);
     video.currentTime = target;
   });
+  await waitForNextVideoFrame(video);
 }
 
 export interface ExportVideoResult {
@@ -168,7 +194,7 @@ export async function exportStoryVideo(
   const canvas = document.createElement('canvas');
   canvas.width = STORY_WIDTH;
   canvas.height = STORY_HEIGHT;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('無法建立 Canvas 繪圖環境');
 
   // Preferred path: WebCodecs + mp4-muxer => true H.264 MP4
@@ -198,8 +224,10 @@ export async function exportStoryVideo(
       codec: h264Codec,
       width: STORY_WIDTH,
       height: STORY_HEIGHT,
-      bitrate: 4_800_000,
+      bitrate: 6_000_000,
+      bitrateMode: 'variable',
       framerate: fps,
+      latencyMode: 'quality',
     });
 
     const wasPlaying = useVideo && !videoEl.paused;
@@ -208,6 +236,11 @@ export async function exportStoryVideo(
     try {
       for (let i = 0; i < totalFrames; i++) {
         if (encodeError) throw encodeError;
+        // Backpressure so the encoder queue does not overflow or drop frames on mobile
+        while (encoder.encodeQueueSize > 6) {
+          await new Promise((r) => window.setTimeout(r, 8));
+          if (encodeError) throw encodeError;
+        }
         const t = i / fps;
         if (useVideo) {
           await seekVideoTo(videoEl, t);
@@ -217,11 +250,13 @@ export async function exportStoryVideo(
           includeSafeZone: false,
         });
 
+        const timestamp = Math.round((i * 1_000_000) / fps);
+        const nextTimestamp = Math.round(((i + 1) * 1_000_000) / fps);
         const frame = new VideoFrame(canvas, {
-          timestamp: Math.round((i * 1_000_000) / fps),
-          duration: Math.round(1_000_000 / fps),
+          timestamp,
+          duration: nextTimestamp - timestamp,
         });
-        encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+        encoder.encode(frame, { keyFrame: i % fps === 0 });
         frame.close();
 
         if (i % 6 === 0 || i === totalFrames - 1) {

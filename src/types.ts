@@ -96,6 +96,9 @@ export interface StoryConfig {
   giphyVideo: GiphySelection | null;
   giphyDisplayMode: 'background' | 'sticker';
   giphyStickerSize: number; // 180 to 460 px on 1080x1920 canvas
+  giphyStickerX: number; // 0 to 1 (fraction of canvas width, center X)
+  giphyStickerY: number; // 0 to 1 (fraction of canvas height, center Y)
+  giphyBgScale: number; // 0.25 to 2.5 (relative to cover scale)
 }
 
 export interface SavedVerseEntry {
