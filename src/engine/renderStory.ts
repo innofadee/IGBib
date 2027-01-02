@@ -66,7 +66,11 @@ function drawVideoCover(ctx: CanvasRenderingContext2D, video: HTMLVideoElement) 
 function drawVideoScaled(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
-  scale: number
+  scale: number,
+  offsetX = 0,
+  offsetY = 0,
+  blurPx = 0,
+  brightness = 1
 ) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -76,9 +80,152 @@ function drawVideoScaled(
   const drawScale = coverScale * safeScale;
   const drawW = vw * drawScale;
   const drawH = vh * drawScale;
-  const dx = (STORY_WIDTH - drawW) / 2;
-  const dy = (STORY_HEIGHT - drawH) / 2;
+  const dx = (STORY_WIDTH - drawW) / 2 + offsetX * (STORY_WIDTH * 0.5);
+  const dy = (STORY_HEIGHT - drawH) / 2 + offsetY * (STORY_HEIGHT * 0.5);
+
+  const safeBlur = Math.max(0, Math.min(32, Number.isFinite(blurPx) ? blurPx : 0));
+  const safeBright = Math.max(0.2, Math.min(2, Number.isFinite(brightness) ? brightness : 1));
+  const hasFilter = safeBlur > 0.2 || Math.abs(safeBright - 1) > 0.02;
+  const supportsFilter = typeof ctx.filter === 'string';
+
+  ctx.save();
+  if (hasFilter && supportsFilter) {
+    const parts: string[] = [];
+    if (safeBlur > 0.2) parts.push(`blur(${safeBlur}px)`);
+    if (Math.abs(safeBright - 1) > 0.02) parts.push(`brightness(${safeBright})`);
+    ctx.filter = parts.join(' ');
+  }
   ctx.drawImage(video, dx, dy, drawW, drawH);
+  ctx.restore();
+
+  // Fallback darkening when browser ignores ctx.filter (e.g. older iOS Safari)
+  if (!supportsFilter && safeBright < 0.98) {
+    ctx.save();
+    ctx.fillStyle = rgba('#000000', Math.min(0.7, 1 - safeBright));
+    ctx.fillRect(dx, dy, drawW, drawH);
+    ctx.restore();
+  }
+}
+
+let blurFillCanvas: HTMLCanvasElement | null = null;
+
+function drawVideoBlurFill(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  brightness = 1
+) {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+
+  // Downscale to a small offscreen canvas for fast, smooth soft blur on mobile & MP4 export
+  const bw = 135;
+  const bh = 240;
+  if (!blurFillCanvas) {
+    blurFillCanvas = document.createElement('canvas');
+    blurFillCanvas.width = bw;
+    blurFillCanvas.height = bh;
+  }
+  const bctx = blurFillCanvas.getContext('2d');
+  if (bctx) {
+    const coverScale = Math.max(bw / vw, bh / vh) * 1.1;
+    const drawW = vw * coverScale;
+    const drawH = vh * coverScale;
+    const dx = (bw - drawW) / 2;
+    const dy = (bh - drawH) / 2;
+    bctx.clearRect(0, 0, bw, bh);
+    bctx.drawImage(video, dx, dy, drawW, drawH);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if ('filter' in ctx) {
+      ctx.filter = 'blur(8px)';
+    }
+    ctx.drawImage(blurFillCanvas, 0, 0, STORY_WIDTH, STORY_HEIGHT);
+    ctx.restore();
+  }
+
+  // Darken overlay (works even on older iOS Safari where ctx.filter is ignored)
+  const dimAlpha = Math.max(0.18, Math.min(0.75, 1 - brightness * 0.65));
+  ctx.save();
+  ctx.fillStyle = rgba('#000000', dimAlpha);
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT);
+  ctx.restore();
+}
+
+function drawGiphySticker(
+  ctx: CanvasRenderingContext2D,
+  config: StoryConfig,
+  videoEl: HTMLVideoElement,
+  giphyRect: StickerRect,
+  timeSeconds: number,
+  alphaScale: number
+) {
+  ctx.save();
+  const { x: gx, y: gy, w: drawW, h: drawH } = giphyRect;
+  const cx = gx + drawW / 2;
+  const cy = gy + drawH / 2;
+
+  let dx = 0;
+  let dy = 0;
+  let rotRad = ((Number.isFinite(config.giphyStickerRotation) ? config.giphyStickerRotation : 0) * Math.PI) / 180;
+  let scaleAnim = 1;
+  const st = timeSeconds * Math.max(0.4, config.giphyPlaybackSpeed || 1);
+
+  if (config.giphyStickerMotion === 'float') {
+    dy = Math.sin(st * 2.2) * 14;
+    rotRad += Math.sin(st * 1.5) * 0.08;
+  } else if (config.giphyStickerMotion === 'bounce') {
+    const bounce = Math.abs(Math.sin(st * 3.1));
+    dy = -bounce * 26;
+    scaleAnim = 1 + (1 - bounce) * 0.06;
+  } else if (config.giphyStickerMotion === 'spin') {
+    rotRad += Math.sin(st * 2.0) * 0.28;
+    scaleAnim = 1 + Math.sin(st * 2.6) * 0.06;
+  }
+
+  const opacity = Math.max(0.05, Math.min(1, Number.isFinite(config.giphyStickerOpacity) ? config.giphyStickerOpacity : 1));
+  const showBorder = config.giphyStickerBorder !== false;
+  const radius = Math.max(0, Math.min(Math.min(drawW, drawH) / 2, Number.isFinite(config.giphyStickerRadius) ? config.giphyStickerRadius : 26));
+  const flipX = config.giphyStickerFlipX ? -1 : 1;
+
+  ctx.globalAlpha = Math.max(0.05, alphaScale) * opacity;
+  ctx.translate(cx + dx, cy + dy);
+  ctx.rotate(rotRad);
+  ctx.scale(scaleAnim * flipX, scaleAnim);
+
+  const rx = -drawW / 2;
+  const ry = -drawH / 2;
+
+  if (showBorder) {
+    ctx.shadowColor = 'rgba(0,0,0,0.32)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 6;
+  }
+
+  if (radius > 0) {
+    drawRoundedRect(ctx, rx, ry, drawW, drawH, radius);
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(videoEl, rx, ry, drawW, drawH);
+    ctx.restore();
+  } else {
+    ctx.drawImage(videoEl, rx, ry, drawW, drawH);
+  }
+
+  if (showBorder) {
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = rgba('#ffffff', 0.25);
+    ctx.lineWidth = 3;
+    if (radius > 0) {
+      drawRoundedRect(ctx, rx, ry, drawW, drawH, radius);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(rx, ry, drawW, drawH);
+    }
+  }
+  ctx.restore();
 }
 
 export interface StickerRect {
@@ -183,10 +330,26 @@ export function renderStoryFrame(
     if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
       if (config.backgroundId === 'giphy') {
         const bgScale = Number.isFinite(config.giphyBgScale) ? config.giphyBgScale : 1;
-        if (bgScale < 0.999) {
-          drawProceduralBackground(ctx, 'minimal', colors, timeSeconds * config.motionSpeed);
+        const bgX = Number.isFinite(config.giphyBgX) ? config.giphyBgX : 0;
+        const bgY = Number.isFinite(config.giphyBgY) ? config.giphyBgY : 0;
+        const bgBlur = Number.isFinite(config.giphyBgBlur) ? config.giphyBgBlur : 0;
+        const bgBrightness = Number.isFinite(config.giphyBgBrightness)
+          ? config.giphyBgBrightness
+          : 1;
+        const fillMode = config.giphyBgFill ?? 'blur';
+        const needsFill = bgScale < 0.999 || Math.abs(bgX) > 0.005 || Math.abs(bgY) > 0.005;
+
+        if (needsFill) {
+          if (fillMode === 'solid') {
+            ctx.fillStyle = '#090b10';
+            ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT);
+          } else if (fillMode === 'blur') {
+            drawVideoBlurFill(ctx, videoEl, bgBrightness);
+          } else {
+            drawProceduralBackground(ctx, 'minimal', colors, timeSeconds * config.motionSpeed);
+          }
         }
-        drawVideoScaled(ctx, videoEl, bgScale);
+        drawVideoScaled(ctx, videoEl, bgScale, bgX, bgY, bgBlur, bgBrightness);
       } else {
         drawVideoCover(ctx, videoEl);
       }
@@ -199,6 +362,14 @@ export function renderStoryFrame(
         ? 'bubbles'
         : config.backgroundId;
     drawProceduralBackground(ctx, fallbackBg, colors, timeSeconds * config.motionSpeed);
+  }
+
+  const giphyRect = getGiphyStickerRect(config, videoEl);
+  const giphyLayer = config.giphyLayer ?? 'behind-card';
+
+  // 1b. GIF sticker layer behind text & border/card (default)
+  if (giphyRect && videoEl && giphyLayer === 'behind-card') {
+    drawGiphySticker(ctx, config, videoEl, giphyRect, timeSeconds, 1);
   }
 
   // 2. Full-screen tint / bottom gradient backdrops
@@ -365,28 +536,10 @@ export function renderStoryFrame(
     ctx.restore();
   }
 
-  // 9. Animated GIPHY sticker OR emoji sticker
-  const giphyRect = getGiphyStickerRect(config, videoEl);
-
-  if (giphyRect && videoEl) {
-    ctx.save();
-    const { x: gx, y: gy, w: drawW, h: drawH } = giphyRect;
-
-    ctx.globalAlpha = Math.max(0.2, verseAlpha);
-    ctx.shadowColor = 'rgba(0,0,0,0.32)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetY = 6;
-    drawRoundedRect(ctx, gx, gy, drawW, drawH, 26);
-    ctx.save();
-    ctx.clip();
-    ctx.drawImage(videoEl, gx, gy, drawW, drawH);
-    ctx.restore();
-    ctx.strokeStyle = rgba('#ffffff', 0.25);
-    ctx.lineWidth = 3;
-    drawRoundedRect(ctx, gx, gy, drawW, drawH, 26);
-    ctx.stroke();
-    ctx.restore();
-  } else if (config.sticker && config.sticker.trim()) {
+  // 9. Animated GIPHY sticker (when placed in front) OR emoji sticker
+  if (giphyRect && videoEl && giphyLayer === 'front') {
+    drawGiphySticker(ctx, config, videoEl, giphyRect, timeSeconds, Math.max(0.2, verseAlpha));
+  } else if (config.sticker && config.sticker.trim() && !giphyRect) {
     ctx.save();
     let sx = STORY_WIDTH / 2;
     let sy = Math.max(SAFE_ZONE.top + 88, cardY - 62);

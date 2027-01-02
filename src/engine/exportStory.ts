@@ -233,6 +233,12 @@ export async function exportStoryVideo(
     const wasPlaying = useVideo && !videoEl.paused;
     if (useVideo) videoEl.pause();
 
+    const videoPlaybackRate =
+      config.backgroundId === 'giphy' ||
+      (Boolean(config.giphyVideo) && config.giphyDisplayMode === 'sticker')
+        ? Math.max(0.4, Math.min(2.5, config.giphyPlaybackSpeed || 1))
+        : 1;
+
     try {
       for (let i = 0; i < totalFrames; i++) {
         if (encodeError) throw encodeError;
@@ -243,7 +249,7 @@ export async function exportStoryVideo(
         }
         const t = i / fps;
         if (useVideo) {
-          await seekVideoTo(videoEl, t);
+          await seekVideoTo(videoEl, t * videoPlaybackRate);
         }
         renderStoryFrame(ctx, config, t, {
           videoEl: useVideo ? videoEl : null,

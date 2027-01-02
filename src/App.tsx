@@ -58,9 +58,9 @@ import {
   StoryConfig,
   TextAnimation,
 } from './types';
-import { parsePastedVerse } from './utils/parseVerse';
+import { cleanVerseText, parsePastedVerse } from './utils/parseVerse';
 
-type TabId = 'verse' | 'bg' | 'style' | 'motion';
+type TabId = 'verse' | 'bg' | 'gif' | 'style' | 'motion';
 
 const CONFIG_STORAGE_KEY = 'igbib_story_config_v3';
 const HISTORY_STORAGE_KEY = 'igbib_verse_history_v1';
@@ -162,12 +162,14 @@ export default function App() {
   const timeRef = useRef(0);
   const draggingRef = useRef<{
     active: boolean;
-    mode: 'verse' | 'sticker';
+    mode: 'verse' | 'sticker' | 'gif-bg';
     startX: number;
     startY: number;
     startPos: number;
     startStickerX: number;
     startStickerY: number;
+    startBgX: number;
+    startBgY: number;
   }>({
     active: false,
     mode: 'verse',
@@ -176,6 +178,8 @@ export default function App() {
     startPos: 0.5,
     startStickerX: 0.5,
     startStickerY: 0.25,
+    startBgX: 0,
+    startBgY: 0,
   });
 
   useEffect(() => {
@@ -229,6 +233,12 @@ export default function App() {
         video.src = activeUrl;
         video.load();
       }
+      const isGiphyActive =
+        config.backgroundId === 'giphy' ||
+        (Boolean(config.giphyVideo) && config.giphyDisplayMode === 'sticker');
+      video.playbackRate = isGiphyActive
+        ? Math.max(0.4, Math.min(2.5, config.giphyPlaybackSpeed || 1))
+        : 1;
       if (isPlaying) {
         video.play().catch(() => {});
       } else {
@@ -239,7 +249,14 @@ export default function App() {
       video.removeAttribute('src');
       setMediaDuration(null);
     }
-  }, [config.backgroundId, config.pexelsVideo, config.giphyVideo, config.giphyDisplayMode, isPlaying]);
+  }, [
+    config.backgroundId,
+    config.pexelsVideo,
+    config.giphyVideo,
+    config.giphyDisplayMode,
+    config.giphyPlaybackSpeed,
+    isPlaying,
+  ]);
 
   // Live preview render loop
   useEffect(() => {
@@ -297,7 +314,7 @@ export default function App() {
     return false;
   };
 
-  const handleVerseChange = (val: string) => {
+  const handleVerseChange = (val: string, target?: HTMLTextAreaElement) => {
     const isLikelyPaste = val.length - config.verseText.length > 10;
     const hasClosingRef = /[）)\]】]\s*$/.test(val) && /\d+\s*[:：]\s*\d+/.test(val);
     if (isLikelyPaste || hasClosingRef) {
@@ -312,7 +329,19 @@ export default function App() {
         return;
       }
     }
-    updateConfig('verseText', val);
+    const cleaned = cleanVerseText(val);
+    if (target && cleaned !== val && typeof target.selectionStart === 'number') {
+      const beforeCursor = val.slice(0, target.selectionStart);
+      const nextCursor = cleanVerseText(beforeCursor).length;
+      requestAnimationFrame(() => {
+        try {
+          target.setSelectionRange(nextCursor, nextCursor);
+        } catch {
+          // ignore selection errors
+        }
+      });
+    }
+    updateConfig('verseText', cleaned);
   };
 
   const handleVersePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -371,7 +400,11 @@ export default function App() {
   const handleReplay = () => {
     timeRef.current = 0;
     setCurrentTime(0);
-    if (videoRef.current && (config.backgroundId === 'pexels' || config.backgroundId === 'giphy')) {
+    const hasActiveVideo =
+      config.backgroundId === 'pexels' ||
+      config.backgroundId === 'giphy' ||
+      (Boolean(config.giphyVideo) && config.giphyDisplayMode === 'sticker');
+    if (videoRef.current && hasActiveVideo) {
       videoRef.current.currentTime = 0;
       videoRef.current.play().catch(() => {});
     }
@@ -419,21 +452,36 @@ export default function App() {
     const canvasY = ((e.clientY - rect.top) / rect.height) * STORY_HEIGHT;
     const stickerRect = getGiphyStickerRect(config, videoRef.current);
     const pad = 18;
-    const hitSticker =
-      stickerRect !== null &&
-      canvasX >= stickerRect.x - pad &&
-      canvasX <= stickerRect.x + stickerRect.w + pad &&
-      canvasY >= stickerRect.y - pad &&
-      canvasY <= stickerRect.y + stickerRect.h + pad;
+    let hitSticker = false;
+    if (stickerRect !== null) {
+      const cx = stickerRect.x + stickerRect.w / 2;
+      const cy = stickerRect.y + stickerRect.h / 2;
+      const rotRad = -(((Number.isFinite(config.giphyStickerRotation) ? config.giphyStickerRotation : 0) * Math.PI) / 180);
+      const dx = canvasX - cx;
+      const dy = canvasY - cy;
+      const localX = dx * Math.cos(rotRad) - dy * Math.sin(rotRad);
+      const localY = dx * Math.sin(rotRad) + dy * Math.cos(rotRad);
+      hitSticker =
+        Math.abs(localX) <= stickerRect.w / 2 + pad &&
+        Math.abs(localY) <= stickerRect.h / 2 + pad;
+    }
+
+    const dragGifBg =
+      activeTab === 'gif' &&
+      config.backgroundId === 'giphy' &&
+      config.giphyDisplayMode === 'background' &&
+      Boolean(config.giphyVideo);
 
     draggingRef.current = {
       active: true,
-      mode: hitSticker ? 'sticker' : 'verse',
+      mode: hitSticker ? 'sticker' : dragGifBg ? 'gif-bg' : 'verse',
       startX: e.clientX,
       startY: e.clientY,
       startPos: config.verticalPos,
       startStickerX: Number.isFinite(config.giphyStickerX) ? config.giphyStickerX : 0.5,
       startStickerY: Number.isFinite(config.giphyStickerY) ? config.giphyStickerY : 0.25,
+      startBgX: Number.isFinite(config.giphyBgX) ? config.giphyBgX : 0,
+      startBgY: Number.isFinite(config.giphyBgY) ? config.giphyBgY : 0,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
@@ -453,6 +501,18 @@ export default function App() {
       }));
       return;
     }
+    if (draggingRef.current.mode === 'gif-bg') {
+      const dxRatio = ((e.clientX - draggingRef.current.startX) / rect.width) * 2;
+      const dyRatio = ((e.clientY - draggingRef.current.startY) / rect.height) * 2;
+      const nextX = Math.max(-1, Math.min(1, draggingRef.current.startBgX + dxRatio));
+      const nextY = Math.max(-1, Math.min(1, draggingRef.current.startBgY + dyRatio));
+      setConfig((prev) => ({
+        ...prev,
+        giphyBgX: Number(nextX.toFixed(3)),
+        giphyBgY: Number(nextY.toFixed(3)),
+      }));
+      return;
+    }
     const deltaRatio = (e.clientY - draggingRef.current.startY) / rect.height;
     const nextPos = Math.max(0.28, Math.min(0.75, draggingRef.current.startPos + deltaRatio));
     updateConfig('verticalPos', Number(nextPos.toFixed(3)));
@@ -466,12 +526,19 @@ export default function App() {
     val.startsWith('Video by ') || val.startsWith('GIF · ');
 
   const handleSelectProceduralBackground = (bgId: StoryConfig['backgroundId']) => {
-    setConfig((prev) => ({
-      ...prev,
-      backgroundId: bgId,
-      // Clear auto-filled attribution when switching back to built-in background
-      footerLabel: isAutoFooter(prev.footerLabel) ? '' : prev.footerLabel,
-    }));
+    setConfig((prev) => {
+      const hasGiphySticker = Boolean(prev.giphyVideo) && prev.giphyDisplayMode === 'sticker';
+      return {
+        ...prev,
+        backgroundId: bgId,
+        // Clear auto-filled attribution only when no GIPHY sticker is still active
+        footerLabel: hasGiphySticker
+          ? prev.footerLabel
+          : isAutoFooter(prev.footerLabel)
+          ? ''
+          : prev.footerLabel,
+      };
+    });
   };
 
   const handleSelectPexelsVideo = (v: PexelsVideoSelection) => {
@@ -905,7 +972,7 @@ export default function App() {
                   <textarea
                     id="verse-input"
                     value={config.verseText}
-                    onChange={(e) => handleVerseChange(e.target.value)}
+                    onChange={(e) => handleVerseChange(e.target.value, e.target)}
                     onPaste={handleVersePaste}
                     placeholder="直接貼上整段（含括號出處會自動拆開）…"
                   />
@@ -1215,273 +1282,6 @@ export default function App() {
                   </div>
                 </CollapsibleSection>
 
-                {/* Optional GIPHY GIF Search */}
-                <CollapsibleSection
-                  title="GIPHY 動態 GIF（選填）"
-                  summary={config.giphyVideo ? '已套用' : undefined}
-                  defaultOpen={false}
-                >
-                  <div className="field-row">
-                    <span className="small-hint">可設為貼紙或滿版背景</span>
-                    <a
-                      className="rcuv-link"
-                      href="https://developers.giphy.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <span>申請 API Key</span>
-                      <ExternalLink size={11} />
-                    </a>
-                  </div>
-                  <input
-                    type="password"
-                    value={giphyKey}
-                    onChange={(e) => handleGiphyKeyChange(e.target.value)}
-                    placeholder="貼上你的 GIPHY API Key（僅存於本機）"
-                  />
-                  <div className="chip-grid">
-                    <button
-                      type="button"
-                      className={`chip center compact ${
-                        config.giphyDisplayMode === 'sticker' ? 'active' : ''
-                      }`}
-                      onClick={() => updateConfig('giphyDisplayMode', 'sticker')}
-                    >
-                      顯示為貼紙
-                    </button>
-                    <button
-                      type="button"
-                      className={`chip center compact ${
-                        config.giphyDisplayMode === 'background' ? 'active' : ''
-                      }`}
-                      onClick={() => {
-                        setConfig((prev) => ({
-                          ...prev,
-                          giphyDisplayMode: 'background',
-                          backgroundId: prev.giphyVideo ? 'giphy' : prev.backgroundId,
-                        }));
-                      }}
-                    >
-                      滿版背景
-                    </button>
-                  </div>
-                  {config.giphyVideo && config.giphyDisplayMode === 'sticker' && (
-                    <>
-                      <div className="field">
-                        <div className="field-row">
-                          <span className="small-hint">貼紙大小</span>
-                          <span className="value-badge">{config.giphyStickerSize} px</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="160"
-                          max="440"
-                          step="10"
-                          value={config.giphyStickerSize}
-                          onChange={(e) =>
-                            updateConfig('giphyStickerSize', Number(e.target.value))
-                          }
-                        />
-                      </div>
-                      <div className="field">
-                        <div className="field-row">
-                          <span className="small-hint">貼紙水平位置（亦可直接在預覽拖曳）</span>
-                          <span className="value-badge">
-                            {Math.round(config.giphyStickerX * 100)}%
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={config.giphyStickerX}
-                          onChange={(e) =>
-                            updateConfig('giphyStickerX', Number(e.target.value))
-                          }
-                        />
-                      </div>
-                      <div className="field">
-                        <div className="field-row">
-                          <span className="small-hint">貼紙垂直位置</span>
-                          <span className="value-badge">
-                            {Math.round(config.giphyStickerY * 100)}%
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={config.giphyStickerY}
-                          onChange={(e) =>
-                            updateConfig('giphyStickerY', Number(e.target.value))
-                          }
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        className="mini-link-btn"
-                        style={{ alignSelf: 'flex-start' }}
-                        onClick={() => {
-                          setConfig((prev) => ({
-                            ...prev,
-                            giphyStickerX: 0.5,
-                            giphyStickerY: 0.25,
-                          }));
-                        }}
-                      >
-                        重設貼紙位置
-                      </button>
-                    </>
-                  )}
-                  {config.giphyVideo && config.giphyDisplayMode === 'background' && (
-                    <div className="field">
-                      <div className="field-row">
-                        <span className="small-hint">背景縮放比例</span>
-                        <span className="value-badge">
-                          {(config.giphyBgScale ?? 1).toFixed(2)}x
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.25"
-                        max="2.5"
-                        step="0.05"
-                        value={config.giphyBgScale ?? 1}
-                        onChange={(e) => updateConfig('giphyBgScale', Number(e.target.value))}
-                      />
-                      <div className="chip-grid" style={{ marginTop: 4 }}>
-                        <button
-                          type="button"
-                          className="chip center compact"
-                          onClick={() => {
-                            const v = videoRef.current;
-                            if (v && v.videoWidth > 0 && v.videoHeight > 0) {
-                              const coverScale = Math.max(
-                                STORY_WIDTH / v.videoWidth,
-                                STORY_HEIGHT / v.videoHeight
-                              );
-                              const containScale = Math.min(
-                                STORY_WIDTH / v.videoWidth,
-                                STORY_HEIGHT / v.videoHeight
-                              );
-                              updateConfig(
-                                'giphyBgScale',
-                                Number((containScale / coverScale).toFixed(2))
-                              );
-                            } else {
-                              updateConfig('giphyBgScale', 0.5);
-                            }
-                          }}
-                        >
-                          完整顯示
-                        </button>
-                        <button
-                          type="button"
-                          className={`chip center compact ${
-                            Math.abs((config.giphyBgScale ?? 1) - 1) < 0.01 ? 'active' : ''
-                          }`}
-                          onClick={() => updateConfig('giphyBgScale', 1)}
-                        >
-                          填滿畫面 (1.0x)
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {config.giphyVideo && (
-                    <button
-                      type="button"
-                      className="mini-link-btn"
-                      style={{ alignSelf: 'flex-start', color: '#fca5a5' }}
-                      onClick={() => {
-                        setConfig((prev) => ({
-                          ...prev,
-                          giphyVideo: null,
-                          backgroundId: prev.backgroundId === 'giphy' ? 'bubbles' : prev.backgroundId,
-                          footerLabel: prev.footerLabel === 'GIF · GIPHY' ? '' : prev.footerLabel,
-                        }));
-                      }}
-                    >
-                      移除目前選用的 GIF
-                    </button>
-                  )}
-                  <div className="chip-grid">
-                    <button
-                      type="button"
-                      className={`chip center compact ${giphyMode === 'gifs' ? 'active' : ''}`}
-                      onClick={() => setGiphyMode('gifs')}
-                    >
-                      搜 GIFs
-                    </button>
-                    <button
-                      type="button"
-                      className={`chip center compact ${giphyMode === 'stickers' ? 'active' : ''}`}
-                      onClick={() => setGiphyMode('stickers')}
-                    >
-                      搜 Stickers
-                    </button>
-                  </div>
-                  <div className="pexels-search-row">
-                    <input
-                      type="text"
-                      value={giphyQuery}
-                      onChange={(e) => setGiphyQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleGiphySearch();
-                      }}
-                      placeholder="關鍵字，留空可看熱門 Trending"
-                    />
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: 42, whiteSpace: 'nowrap' }}
-                      onClick={() => handleGiphySearch()}
-                      disabled={giphyLoading}
-                    >
-                      <Search size={14} />
-                      <span>{giphyLoading ? '搜尋中' : '搜尋'}</span>
-                    </button>
-                  </div>
-                  <div className="quick-tags">
-                    {GIPHY_QUICK_QUERIES.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        className="quick-tag"
-                        onClick={() => handleGiphySearch(q)}
-                      >
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                  {giphyError && (
-                    <p className="small-hint" style={{ color: '#fca5a5' }}>
-                      {giphyError}
-                    </p>
-                  )}
-                  {giphyResults.length > 0 && (
-                    <div className="video-grid">
-                      {giphyResults.map((g) => (
-                        <button
-                          key={g.id}
-                          type="button"
-                          className={`video-thumb ${
-                            config.giphyVideo?.id === g.id ? 'active' : ''
-                          }`}
-                          onClick={() => handleSelectGiphyVideo(g)}
-                          title={g.title}
-                        >
-                          <img src={g.thumbnail} alt={g.title} loading="lazy" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <p className="small-hint">
-                    Powered by GIPHY（會以 MP4 方式載入，可直接合成進匯出的 Story 影片）。
-                  </p>
-                </CollapsibleSection>
-
                 {/* Optional Pexels Video Search */}
                 <CollapsibleSection
                   title="Pexels 免費直式影片（選填）"
@@ -1568,7 +1368,584 @@ export default function App() {
               </>
             )}
 
-            {/* Tab 3: Backdrop & Typography */}
+            {/* Tab 3: Dedicated GIF Tab */}
+            {activeTab === 'gif' && (
+              <>
+                {/* Search at the top */}
+                <div className="field">
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center compact ${giphyMode === 'gifs' ? 'active' : ''}`}
+                      onClick={() => setGiphyMode('gifs')}
+                    >
+                      搜 GIFs
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center compact ${giphyMode === 'stickers' ? 'active' : ''}`}
+                      onClick={() => setGiphyMode('stickers')}
+                    >
+                      搜 Stickers
+                    </button>
+                  </div>
+                  <div className="pexels-search-row">
+                    <input
+                      type="text"
+                      value={giphyQuery}
+                      onChange={(e) => setGiphyQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleGiphySearch();
+                      }}
+                      placeholder="關鍵字，留空可看熱門 Trending"
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 42, whiteSpace: 'nowrap' }}
+                      onClick={() => handleGiphySearch()}
+                      disabled={giphyLoading}
+                    >
+                      <Search size={14} />
+                      <span>{giphyLoading ? '搜尋中' : '搜尋'}</span>
+                    </button>
+                  </div>
+                  <div className="quick-tags">
+                    {GIPHY_QUICK_QUERIES.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        className="quick-tag"
+                        onClick={() => handleGiphySearch(q)}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                  {giphyError && (
+                    <p className="small-hint" style={{ color: '#fca5a5' }}>
+                      {giphyError}
+                    </p>
+                  )}
+                  {!giphyKey.trim() && (
+                    <p className="small-hint" style={{ color: 'var(--accent)' }}>
+                      請先展開最下方的「GIPHY API Key 設定」填入 Key 即可搜尋。
+                    </p>
+                  )}
+                  {giphyResults.length > 0 && (
+                    <div className="video-grid">
+                      {giphyResults.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className={`video-thumb ${
+                            config.giphyVideo?.id === g.id ? 'active' : ''
+                          }`}
+                          onClick={() => handleSelectGiphyVideo(g)}
+                          title={g.title}
+                        >
+                          <img src={g.thumbnail} alt={g.title} loading="lazy" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="small-hint">
+                    GIF 圖層預設位於文字／邊框之下、背景之上。Powered by GIPHY（以 MP4
+                    載入以利合成匯出；MP4 不支援透明背景，若 Stickers 出現黑底可搭配背景或混合使用）。
+                  </p>
+                </div>
+
+                {/* Mode & Controls */}
+                <CollapsibleSection
+                  title="GIF 圖層控制"
+                  summary={
+                    config.giphyVideo
+                      ? config.giphyDisplayMode === 'sticker'
+                        ? '貼紙'
+                        : '背景'
+                      : '未選取'
+                  }
+                  defaultOpen={true}
+                >
+                  <div className="chip-grid">
+                    <button
+                      type="button"
+                      className={`chip center compact ${
+                        config.giphyDisplayMode === 'sticker' ? 'active' : ''
+                      }`}
+                      onClick={() => {
+                        setConfig((prev) => ({
+                          ...prev,
+                          giphyDisplayMode: 'sticker',
+                          backgroundId: prev.backgroundId === 'giphy' ? 'bubbles' : prev.backgroundId,
+                        }));
+                      }}
+                    >
+                      貼紙圖層
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip center compact ${
+                        config.giphyDisplayMode === 'background' ? 'active' : ''
+                      }`}
+                      onClick={() => {
+                        setConfig((prev) => ({
+                          ...prev,
+                          giphyDisplayMode: 'background',
+                          backgroundId: prev.giphyVideo ? 'giphy' : prev.backgroundId,
+                        }));
+                      }}
+                    >
+                      滿版背景
+                    </button>
+                  </div>
+
+                  {config.giphyVideo && (
+                    <div className="field">
+                      <div className="field-row">
+                        <span className="small-hint">播放速度</span>
+                        <span className="value-badge">
+                          {(config.giphyPlaybackSpeed ?? 1).toFixed(1)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.5"
+                        max="2.0"
+                        step="0.1"
+                        value={config.giphyPlaybackSpeed ?? 1}
+                        onChange={(e) =>
+                          updateConfig('giphyPlaybackSpeed', Number(e.target.value))
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {config.giphyVideo && config.giphyDisplayMode === 'sticker' && (
+                    <>
+                      <div className="field">
+                        <span className="small-hint">圖層順序</span>
+                        <div className="chip-grid">
+                          <button
+                            type="button"
+                            className={`chip center compact ${
+                              (config.giphyLayer ?? 'behind-card') === 'behind-card'
+                                ? 'active'
+                                : ''
+                            }`}
+                            onClick={() => updateConfig('giphyLayer', 'behind-card')}
+                          >
+                            文字與框之下
+                          </button>
+                          <button
+                            type="button"
+                            className={`chip center compact ${
+                              config.giphyLayer === 'front' ? 'active' : ''
+                            }`}
+                            onClick={() => updateConfig('giphyLayer', 'front')}
+                          >
+                            最上層
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">貼紙大小</span>
+                          <span className="value-badge">{config.giphyStickerSize} px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="160"
+                          max="600"
+                          step="10"
+                          value={config.giphyStickerSize}
+                          onChange={(e) =>
+                            updateConfig('giphyStickerSize', Number(e.target.value))
+                          }
+                        />
+                      </div>
+
+                      <div className="two-col">
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">水平 X</span>
+                            <span className="value-badge">
+                              {Math.round(config.giphyStickerX * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.01"
+                            value={config.giphyStickerX}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerX', Number(e.target.value))
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">垂直 Y</span>
+                            <span className="value-badge">
+                              {Math.round(config.giphyStickerY * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.01"
+                            value={config.giphyStickerY}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerY', Number(e.target.value))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="two-col">
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">旋轉角度</span>
+                            <span className="value-badge">
+                              {config.giphyStickerRotation ?? 0}°
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-180"
+                            max="180"
+                            step="1"
+                            value={config.giphyStickerRotation ?? 0}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerRotation', Number(e.target.value))
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">透明度</span>
+                            <span className="value-badge">
+                              {Math.round((config.giphyStickerOpacity ?? 1) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.1"
+                            max="1"
+                            step="0.05"
+                            value={config.giphyStickerOpacity ?? 1}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerOpacity', Number(e.target.value))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">圓角大小</span>
+                          <span className="value-badge">{config.giphyStickerRadius ?? 26} px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="60"
+                          step="2"
+                          value={config.giphyStickerRadius ?? 26}
+                          onChange={(e) =>
+                            updateConfig('giphyStickerRadius', Number(e.target.value))
+                          }
+                        />
+                      </div>
+
+                      <div className="toggle-list">
+                        <label className="toggle-row">
+                          <span>顯示邊框與陰影</span>
+                          <input
+                            type="checkbox"
+                            checked={config.giphyStickerBorder !== false}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerBorder', e.target.checked)
+                            }
+                          />
+                        </label>
+                        <label className="toggle-row">
+                          <span>水平翻轉（鏡像）</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(config.giphyStickerFlipX)}
+                            onChange={(e) =>
+                              updateConfig('giphyStickerFlipX', e.target.checked)
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <div className="field">
+                        <span className="small-hint">動態效果</span>
+                        <div className="chip-grid cols-4">
+                          {(
+                            [
+                              { id: 'none', name: '靜止' },
+                              { id: 'float', name: '漂浮' },
+                              { id: 'bounce', name: '彈跳' },
+                              { id: 'spin', name: '搖擺' },
+                            ] as const
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              className={`chip center compact ${
+                                (config.giphyStickerMotion ?? 'none') === m.id ? 'active' : ''
+                              }`}
+                              onClick={() => updateConfig('giphyStickerMotion', m.id)}
+                            >
+                              {m.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="mini-link-btn"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() => {
+                          setConfig((prev) => ({
+                            ...prev,
+                            giphyStickerX: 0.5,
+                            giphyStickerY: 0.25,
+                            giphyStickerRotation: 0,
+                            giphyStickerFlipX: false,
+                          }));
+                        }}
+                      >
+                        重設貼紙位置與角度
+                      </button>
+                    </>
+                  )}
+
+                  {config.giphyVideo && config.giphyDisplayMode === 'background' && (
+                    <>
+                      <div className="field">
+                        <div className="field-row">
+                          <span className="small-hint">背景縮放比例</span>
+                          <span className="value-badge">
+                            {(config.giphyBgScale ?? 1).toFixed(2)}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.25"
+                          max="2.5"
+                          step="0.05"
+                          value={config.giphyBgScale ?? 1}
+                          onChange={(e) => updateConfig('giphyBgScale', Number(e.target.value))}
+                        />
+                        <div className="chip-grid" style={{ marginTop: 4 }}>
+                          <button
+                            type="button"
+                            className="chip center compact"
+                            onClick={() => {
+                              const v = videoRef.current;
+                              if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+                                const coverScale = Math.max(
+                                  STORY_WIDTH / v.videoWidth,
+                                  STORY_HEIGHT / v.videoHeight
+                                );
+                                const containScale = Math.min(
+                                  STORY_WIDTH / v.videoWidth,
+                                  STORY_HEIGHT / v.videoHeight
+                                );
+                                updateConfig(
+                                  'giphyBgScale',
+                                  Number((containScale / coverScale).toFixed(2))
+                                );
+                              } else {
+                                updateConfig('giphyBgScale', 0.5);
+                              }
+                            }}
+                          >
+                            完整顯示
+                          </button>
+                          <button
+                            type="button"
+                            className={`chip center compact ${
+                              Math.abs((config.giphyBgScale ?? 1) - 1) < 0.01 ? 'active' : ''
+                            }`}
+                            onClick={() => updateConfig('giphyBgScale', 1)}
+                          >
+                            填滿畫面 (1.0x)
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="two-col">
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">取景 X（可拖曳）</span>
+                            <span className="value-badge">
+                              {Math.round((config.giphyBgX ?? 0) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-1"
+                            max="1"
+                            step="0.02"
+                            value={config.giphyBgX ?? 0}
+                            onChange={(e) => updateConfig('giphyBgX', Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">取景 Y（可拖曳）</span>
+                            <span className="value-badge">
+                              {Math.round((config.giphyBgY ?? 0) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-1"
+                            max="1"
+                            step="0.02"
+                            value={config.giphyBgY ?? 0}
+                            onChange={(e) => updateConfig('giphyBgY', Number(e.target.value))}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <span className="small-hint">縮小時的背景填底</span>
+                        <div className="chip-grid cols-3">
+                          {(
+                            [
+                              { id: 'blur', name: '模糊填底' },
+                              { id: 'gradient', name: '漸層底色' },
+                              { id: 'solid', name: '純黑底' },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              className={`chip center compact ${
+                                (config.giphyBgFill ?? 'blur') === f.id ? 'active' : ''
+                              }`}
+                              onClick={() => updateConfig('giphyBgFill', f.id)}
+                            >
+                              {f.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="two-col">
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">背景模糊</span>
+                            <span className="value-badge">{config.giphyBgBlur ?? 0} px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="24"
+                            step="1"
+                            value={config.giphyBgBlur ?? 0}
+                            onChange={(e) => updateConfig('giphyBgBlur', Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="field">
+                          <div className="field-row">
+                            <span className="small-hint">背景亮度</span>
+                            <span className="value-badge">
+                              {Math.round((config.giphyBgBrightness ?? 1) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.3"
+                            max="1.5"
+                            step="0.05"
+                            value={config.giphyBgBrightness ?? 1}
+                            onChange={(e) =>
+                              updateConfig('giphyBgBrightness', Number(e.target.value))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="mini-link-btn"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() => {
+                          setConfig((prev) => ({
+                            ...prev,
+                            giphyBgScale: 1,
+                            giphyBgX: 0,
+                            giphyBgY: 0,
+                            giphyBgBlur: 0,
+                            giphyBgBrightness: 1,
+                          }));
+                        }}
+                      >
+                        重設背景取景與濾鏡
+                      </button>
+                    </>
+                  )}
+
+                  {config.giphyVideo && (
+                    <button
+                      type="button"
+                      className="mini-link-btn"
+                      style={{ alignSelf: 'flex-start', color: '#fca5a5' }}
+                      onClick={() => {
+                        setConfig((prev) => ({
+                          ...prev,
+                          giphyVideo: null,
+                          backgroundId:
+                            prev.backgroundId === 'giphy' ? 'bubbles' : prev.backgroundId,
+                          footerLabel: prev.footerLabel === 'GIF · GIPHY' ? '' : prev.footerLabel,
+                        }));
+                      }}
+                    >
+                      移除目前選用的 GIF
+                    </button>
+                  )}
+                </CollapsibleSection>
+
+                {/* Credentials default collapsed at the bottom */}
+                <CollapsibleSection
+                  title="GIPHY API Key 設定"
+                  summary={giphyKey.trim() ? '已設定' : '未設定'}
+                  defaultOpen={false}
+                >
+                  <div className="field-row">
+                    <span className="small-hint">僅儲存於本機瀏覽器</span>
+                    <a
+                      className="rcuv-link"
+                      href="https://developers.giphy.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <span>申請 API Key</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  </div>
+                  <input
+                    type="password"
+                    value={giphyKey}
+                    onChange={(e) => handleGiphyKeyChange(e.target.value)}
+                    placeholder="貼上你的 GIPHY API Key"
+                  />
+                </CollapsibleSection>
+              </>
+            )}
+
+            {/* Tab 4: Backdrop & Typography */}
             {activeTab === 'style' && (
               <>
                 <div className="field">
@@ -1898,11 +2275,19 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={`tab-btn ${activeTab === 'gif' ? 'active' : ''}`}
+              onClick={() => setActiveTab('gif')}
+            >
+              <Sparkles size={17} />
+              <span>GIF</span>
+            </button>
+            <button
+              type="button"
               className={`tab-btn ${activeTab === 'style' ? 'active' : ''}`}
               onClick={() => setActiveTab('style')}
             >
               <Layers size={17} />
-              <span>遮罩排版</span>
+              <span>遮罩</span>
             </button>
             <button
               type="button"
@@ -1910,7 +2295,7 @@ export default function App() {
               onClick={() => setActiveTab('motion')}
             >
               <History size={17} />
-              <span>動畫紀錄</span>
+              <span>動畫</span>
             </button>
           </nav>
         </aside>

@@ -6,6 +6,15 @@ export interface ParsedVerseResult {
 const VERSION_SUFFIX_RE =
   /\s*(?:和合本修訂版|和合本2010|和合本|RCUV2?|CUNP|CUV|新譯本|現代中文譯本|CNVT|CCB|NIV|ESV|NLT|KJV)\s*$/i;
 
+/**
+ * Cleans verse text by removing newlines/enters and any whitespace before 「神」.
+ */
+export function cleanVerseText(text: string): string {
+  return text
+    .replace(/[\r\n]+/g, '')
+    .replace(/[\s\u00a0\u3000\u200b\u200c\u200d\ufeff]+神/g, '神');
+}
+
 function cleanReferenceText(rawRef: string): string {
   return rawRef
     .replace(/[\u00a0\u3000\u200b]+/g, ' ')
@@ -51,7 +60,7 @@ export function parsePastedVerse(raw: string): ParsedVerseResult {
       const verseBody = normalized.slice(0, parenMatch.index).trim();
       if (verseBody && cleanRef) {
         return {
-          verseText: verseBody,
+          verseText: cleanVerseText(verseBody).trim(),
           reference: cleanRef,
         };
       }
@@ -71,12 +80,12 @@ export function parsePastedVerse(raw: string): ParsedVerseResult {
       const verseBody = lines.slice(0, -1).join('\n').trim();
       if (verseBody && cleanRef) {
         return {
-          verseText: verseBody,
+          verseText: cleanVerseText(verseBody).trim(),
           reference: cleanRef,
         };
       }
     }
   }
 
-  return { verseText: normalized, reference: null };
+  return { verseText: cleanVerseText(normalized).trim(), reference: null };
 }

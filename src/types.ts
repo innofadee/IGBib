@@ -95,10 +95,23 @@ export interface StoryConfig {
   pexelsVideo: PexelsVideoSelection | null;
   giphyVideo: GiphySelection | null;
   giphyDisplayMode: 'background' | 'sticker';
-  giphyStickerSize: number; // 180 to 460 px on 1080x1920 canvas
+  giphyLayer: 'behind-card' | 'front';
+  giphyPlaybackSpeed: number; // 0.5 to 2.0
+  giphyStickerSize: number; // 160 to 600 px on 1080x1920 canvas
   giphyStickerX: number; // 0 to 1 (fraction of canvas width, center X)
   giphyStickerY: number; // 0 to 1 (fraction of canvas height, center Y)
+  giphyStickerRotation: number; // -180 to 180 deg
+  giphyStickerFlipX: boolean;
+  giphyStickerOpacity: number; // 0.1 to 1.0
+  giphyStickerBorder: boolean;
+  giphyStickerRadius: number; // 0 to 60 px
+  giphyStickerMotion: 'none' | 'float' | 'bounce' | 'spin';
   giphyBgScale: number; // 0.25 to 2.5 (relative to cover scale)
+  giphyBgX: number; // -1 to 1 offset fraction
+  giphyBgY: number; // -1 to 1 offset fraction
+  giphyBgFill: 'blur' | 'gradient' | 'solid';
+  giphyBgBlur: number; // 0 to 24 px
+  giphyBgBrightness: number; // 0.3 to 1.5
 }
 
 export interface SavedVerseEntry {
